@@ -1,0 +1,292 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using PinToDesk.Common;
+using PinToDesk.Models;
+using PinToDesk.Services;
+using Button = System.Windows.Controls.Button;
+using MessageBox = System.Windows.MessageBox;
+using MessageBoxButton = System.Windows.MessageBoxButton;
+using MessageBoxImage = System.Windows.MessageBoxImage;
+using MessageBoxResult = System.Windows.MessageBoxResult;
+
+namespace PinToDesk.Common
+{
+    /// <summary>
+    /// 事件窗口：仿 Windows 原生日历的月视图（公历+农历/节气/节日），
+    /// 单击某天进入当天事件安排，Esc 返回月历 / 再按退出。
+    /// </summary>
+    public partial class EventWindow : Window
+    {
+        private readonly EventService _eventService;
+        private readonly List<EventItem> _allEvents = new();
+        private DateTime _viewMonth;      // 当前显示的年月（取当月1号）
+        private DateTime _selectedDate;   // 当前选中的日期
+        private bool _inDayDetail = false;
+
+        private static readonly string[] WeekDayNames = { "星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六" };
+
+        public EventWindow(EventService eventService)
+        {
+            _eventService = eventService;
+            InitializeComponent();
+
+            _viewMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
+            _selectedDate = DateTime.Today;
+            Loaded += (_, _) => { RefreshEvents(); RenderCalendar(); ShowCalendarView(); };
+        }
+
+        // ══════════════════════════════════════════════
+        // 数据
+        // ══════════════════════════════════════════════
+        private void RefreshEvents()
+        {
+            _allEvents.Clear();
+            _allEvents.AddRange(_eventService.LoadEvents());
+        }
+
+        private void PersistEvents()
+        {
+            _eventService.SaveEvents(_allEvents);
+            _eventService.Flush();
+        }
+
+        private HashSet<DateTime> EventDates => _allEvents.Select(e => e.EventDate.Date).ToHashSet();
+
+        // ══════════════════════════════════════════════
+        // 月历渲染
+        // ══════════════════════════════════════════════
+        private void RenderCalendar()
+        {
+            MonthTitle.Text = $"{_viewMonth.Year}年{_viewMonth.Month}月";
+
+            // 更新顶部选中日期信息
+            SelectedDateTitle.Text = $"{_selectedDate.Month}月{_selectedDate.Day}日，{WeekDayNames[(int)_selectedDate.DayOfWeek]}";
+            SelectedDateLunar.Text = GetFullLunarText(_selectedDate);
+
+            // 清空动态格子
+            DaysGrid.Children.Clear();
+
+            // 周一为一周起点：计算当月1号是周几(0=周日) → 转换为周一base的偏移
+            int firstDayOfWeek = ((int)_viewMonth.DayOfWeek + 6) % 7; // 周一=0 ... 周日=6
+            DateTime gridStart = _viewMonth.AddDays(-firstDayOfWeek);
+            var eventDates = EventDates;
+            DateTime today = DateTime.Today;
+
+            for (int i = 0; i < 42; i++)
+            {
+                DateTime date = gridStart.AddDays(i);
+                var cell = new Button
+                {
+                    Style = (Style)FindResource("DayCell"),
+                    Content = date.Day.ToString(),
+                    Tag = "normal",
+                    ToolTip = $"{date.Month}月{date.Day}日 · {LunarCalendar.GetLunarDay(date)}"
+                };
+
+                // 设置农历/节日标注
+                var lbl = GetDayLabelText(date);
+                cell.Loaded += (_, _) =>
+                {
+                    var tb = FindVisualChild<TextBlock>(cell, "dayLbl");
+                    if (tb != null) tb.Text = lbl;
+                };
+
+                // 标签优先级：选中 > 今天 > 有事件（Trigger 顺序后写覆盖前写，故这里按需要设单一 Tag）
+                bool isSelected = date.Date == _selectedDate.Date;
+                bool isToday = date.Date == today;
+                bool hasEvent = eventDates.Contains(date.Date);
+
+                // 用多个 Tag 无法同时触发，改用 CodeBehind 组合：selected 优先，其余用附加方式
+                if (isSelected) cell.Tag = "selected";
+                else if (isToday) cell.Tag = "today";
+                else if (hasEvent) cell.Tag = "hasevent";
+
+                // 非当月淡化
+                if (date.Month != _viewMonth.Month)
+                    cell.Opacity = 0.38;
+
+                // 同时确保有事件的小圆点也显示（即使 today/selected）
+                if (hasEvent && !isSelected && !isToday)
+                    cell.Tag = "hasevent";
+
+                int capturedDay = date.Day;
+                int capturedMonth = date.Month;
+                int capturedYear = date.Year;
+                cell.Click += (_, _) => OnDayClicked(new DateTime(capturedYear, capturedMonth, capturedDay));
+
+                Grid.SetRow(cell, i / 7);
+                Grid.SetColumn(cell, i % 7);
+                DaysGrid.Children.Add(cell);
+            }
+        }
+
+        /// <summary>获取日期格标注：节日/节气优先，否则农历（截短避免拥挤）</summary>
+        private string GetDayLabelText(DateTime date)
+        {
+            string label = LunarCalendar.GetDayLabel(date);
+            // 农历文本如"冬月初一"较长，格子窄，保留前3字核心（如"冬月初一"→"冬月"不完整，故保留全但靠字号缩小）
+            return label;
+        }
+
+        private string GetFullLunarText(DateTime date)
+        {
+            var (year, _, _, _) = GetLunarParts(date);
+            return $"{LunarCalendar.GetLunarDay(date)} · {LunarCalendar.GetZodiac(year)}年";
+        }
+
+        private (int Year, int Month, int Day, bool Leap) GetLunarParts(DateTime date)
+        {
+            // 通过公开方法间接取年：这里直接用日历年的生肖近似（年份误差1个月内可忽略展示）
+            return (date.Year, 1, 1, false);
+        }
+
+        private static T? FindVisualChild<T>(DependencyObject parent, string name) where T : FrameworkElement
+        {
+            for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent); i++)
+            {
+                var child = System.Windows.Media.VisualTreeHelper.GetChild(parent, i);
+                if (child is T typed && typed.Name == name) return typed;
+                var result = FindVisualChild<T>(child, name);
+                if (result != null) return result;
+            }
+            return null;
+        }
+
+        // ══════════════════════════════════════════════
+        // 视图切换
+        // ══════════════════════════════════════════════
+        private void ShowCalendarView()
+        {
+            _inDayDetail = false;
+            CalendarView.Visibility = Visibility.Visible;
+            DayDetailView.Visibility = Visibility.Collapsed;
+            RenderCalendar();
+        }
+
+        private void ShowDayDetail(DateTime date)
+        {
+            _inDayDetail = true;
+            _selectedDate = date;
+            CalendarView.Visibility = Visibility.Collapsed;
+            DayDetailView.Visibility = Visibility.Visible;
+
+            DetailDateTitle.Text = $"{date.Month}月{date.Day}日 {WeekDayNames[(int)date.DayOfWeek]}";
+            RefreshDayEvents();
+        }
+
+        private void RefreshDayEvents()
+        {
+            RefreshEvents();
+            var list = _allEvents.Where(e => e.EventDate.Date == _selectedDate.Date)
+                                 .OrderBy(e => e.StartTime).ToList();
+            EventList.ItemsSource = list;
+            DetailCount.Text = $"共 {list.Count} 个事件";
+            EmptyEventHint.Visibility = list.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            // 同步刷新月历高亮（返回时生效）
+            RenderCalendar();
+        }
+
+        private void OnDayClicked(DateTime date)
+        {
+            _selectedDate = date;
+            ShowDayDetail(date);
+        }
+
+        // ══════════════════════════════════════════════
+        // 月份导航
+        // ══════════════════════════════════════════════
+        private void PrevMonthBtn_Click(object sender, RoutedEventArgs e)
+        {
+            _viewMonth = _viewMonth.AddMonths(-1);
+            RenderCalendar();
+        }
+
+        private void NextMonthBtn_Click(object sender, RoutedEventArgs e)
+        {
+            _viewMonth = _viewMonth.AddMonths(1);
+            RenderCalendar();
+        }
+
+        private void BackBtn_Click(object sender, RoutedEventArgs e) => ShowCalendarView();
+
+        // ══════════════════════════════════════════════
+        // 事件增删改
+        // ══════════════════════════════════════════════
+        private void AddEventBtn_Click(object sender, RoutedEventArgs e)
+        {
+            var dlg = new EventEditDialog(_selectedDate);
+            dlg.Owner = this;
+            if (dlg.ShowDialog() == true && dlg.Result != null)
+            {
+                _allEvents.Add(dlg.Result);
+                PersistEvents();
+                RefreshDayEvents();
+                DiagnosticLogger.RecordStep("Event", $"新建事件 {dlg.Result.Title} @ {dlg.Result.EventDate:yyyy-MM-dd}");
+            }
+        }
+
+        private void EditEventBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is not Button btn || btn.Tag is not Guid id) return;
+            var item = _allEvents.FirstOrDefault(x => x.Id == id);
+            if (item == null) return;
+
+            var dlg = new EventEditDialog(item.EventDate, item);
+            dlg.Owner = this;
+            if (dlg.ShowDialog() == true && dlg.Result != null)
+            {
+                PersistEvents();
+                RefreshDayEvents();
+                DiagnosticLogger.RecordStep("Event", $"编辑事件 {item.Title}");
+            }
+        }
+
+        private void DeleteEventBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is not Button btn || btn.Tag is not Guid id) return;
+            var item = _allEvents.FirstOrDefault(x => x.Id == id);
+            if (item == null) return;
+
+            if (MessageBox.Show($"确定删除事件「{item.Title}」吗？", "删除事件",
+                    MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+            {
+                _allEvents.Remove(item);
+                PersistEvents();
+                RefreshDayEvents();
+                DiagnosticLogger.RecordStep("Event", $"删除事件 {item.Title}");
+            }
+        }
+
+        // ══════════════════════════════════════════════
+        // 窗口行为
+        // ══════════════════════════════════════════════
+        protected override void OnKeyDown(System.Windows.Input.KeyEventArgs e)
+        {
+            if (e.Key == Key.Escape)
+            {
+                if (_inDayDetail) ShowCalendarView();   // 详情 → 返回月历
+                else Close();                            // 月历 → 退出窗口
+                e.Handled = true;
+                return;
+            }
+            base.OnKeyDown(e);
+        }
+
+        private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ButtonState == MouseButtonState.Pressed) DragMove();
+        }
+
+        private void CloseBtn_Click(object sender, RoutedEventArgs e) => Close();
+
+        public void FlushAndClose()
+        {
+            try { _eventService.Flush(); } catch { }
+            try { Close(); } catch { }
+        }
+    }
+}

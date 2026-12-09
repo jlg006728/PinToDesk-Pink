@@ -26,6 +26,11 @@ namespace PinToDesk.Common
         public static readonly string RecycleBin = Path.Combine(AppData, "recycle_bin.jsonl");
 
         /// <summary>
+        /// 事件（按日期展示的日程）明文保存路径 (events.jsonl)
+        /// </summary>
+        public static readonly string Events = Path.Combine(AppData, "events.jsonl");
+
+        /// <summary>
         /// 统一配置文件路径 (settings.jsonl)
         /// </summary>
         public static readonly string Settings = Path.Combine(AppData, "settings.jsonl");

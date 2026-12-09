@@ -27,8 +27,10 @@ namespace PinToDesk
         private readonly TodoService _todoService;
         private readonly TodoArchiveService _todoArchiveService;
         private readonly RecycleBinService _recycleBinService;
+        private readonly EventService _eventService;
         private readonly SettingsManager _settingsManager;
         private TodoHistoryWindow? _todoHistoryWindow;
+        private EventWindow? _eventWindow;
 
         public RecycleBinService RecycleBinService => _recycleBinService;
 
@@ -130,6 +132,7 @@ namespace PinToDesk
             _todoService = new TodoService();
             _todoArchiveService = new TodoArchiveService();
             _recycleBinService = new RecycleBinService(_settingsManager);
+            _eventService = new EventService();
             foreach (var item in _todoService.LoadTodos())
                 _items.Add(item);
             // 启动时把"完成日已过去"（跨过凌晨4点）的已完成任务归档，不在列表显示
@@ -677,6 +680,17 @@ namespace PinToDesk
             _todoHistoryWindow.Refresh();
             _todoHistoryWindow.Show();
             _todoHistoryWindow.Activate();
+        }
+
+        private void EventBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (_eventWindow == null || !_eventWindow.IsLoaded)
+            {
+                _eventWindow = new EventWindow(_eventService);
+                _eventWindow.Owner = this;
+            }
+            _eventWindow.Show();
+            _eventWindow.Activate();
         }
 
         // ══════════════════════════════════════════════
@@ -1307,7 +1321,7 @@ namespace PinToDesk
             {
                 double savedLeft   = settings.TodoWindowLeft.Value;
                 double savedTop    = settings.TodoWindowTop.Value;
-                double savedWidth  = Math.Max(MinWidth, settings.TodoWindowWidth.Value);
+                double savedWidth  = Math.Max(310, settings.TodoWindowWidth.Value); // 新增🗓️按钮，保证标题栏按钮组完整显示
                 double savedHeight = Math.Max(MinHeight, settings.TodoWindowHeight.Value);
 
                 if (IsWindowBoundsVisible(savedLeft, savedTop, savedWidth, savedHeight))
@@ -1373,7 +1387,7 @@ namespace PinToDesk
         public void ResetToDefaultPosition(bool save = true)
         {
             var area = SystemParameters.WorkArea;
-            Width  = 280;
+            Width  = 310;
             Height = Width * 1.3;
             Left   = area.Right - Width - 20;
             Top    = area.Top + 20;
@@ -1406,8 +1420,10 @@ namespace PinToDesk
         /// </summary>
         public void FlushAndDispose()
         {
+            try { _eventWindow?.FlushAndClose(); } catch { }
             _todoService.Dispose();
             _recycleBinService.Dispose();
+            _eventService.Dispose();
         }
 
         protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
