@@ -53,6 +53,8 @@ namespace PinToDesk
         // 置顶 / 穿透（严格联动状态）
         private bool _isPinned      = false;
         private bool _isPassThrough = false;
+        // 标题栏按钮是否常显：普通模式常显（避免用户看不到入口），穿透模式仅在悬停时浮现
+        private bool _titleButtonsAlwaysVisible = true;
 
         // 托盘引用（用于任务栏重建时恢复托盘图标）
         private TrayHelper? _tray;
@@ -334,7 +336,12 @@ namespace PinToDesk
 
         private void SetTitleButtonsOpacity(double opacity)
         {
+            // 穿透模式下仍由悬停控制显隐，普通模式保持全部按钮常显，避免用户看不到入口
+            if (_titleButtonsAlwaysVisible) opacity = 1;
             if (AddBtn != null) AddBtn.Opacity                 = opacity;
+            if (NewEventBtn != null) NewEventBtn.Opacity       = opacity;
+            if (HistoryBtn != null) HistoryBtn.Opacity         = opacity;
+            if (EventBtn != null) EventBtn.Opacity             = opacity;
             if (PinBtn != null) PinBtn.Opacity                 = opacity;
             if (PassThroughBtn != null) PassThroughBtn.Opacity = opacity;
             if (CloseBtn != null) CloseBtn.Opacity             = opacity;
@@ -512,6 +519,8 @@ namespace PinToDesk
         private void ApplyPassThroughState(bool isPassThrough)
         {
             _isPassThrough = isPassThrough;
+            // 普通模式按钮常显；穿透模式改回悬停浮现（穿透时按钮区域需可点击才浮现）
+            _titleButtonsAlwaysVisible = !isPassThrough;
             PassThroughBtn.Content = _isPassThrough ? "◉" : "⊙";
             if (_isPassThrough)
             {
@@ -608,6 +617,28 @@ namespace PinToDesk
         /// 1. 若当前在视野中无遮挡（在顶层激活，或桌面无其他窗口遮挡待办） -> 直接收起隐藏；
         /// 2. 若当前被隐藏或被其他应用窗口遮挡 -> 穿透前台锁，瞬间跃居屏幕最前方并获得焦点。
         /// </summary>
+        /// <summary>
+        /// 确保主窗口显示并激活（只显示、不切换隐藏）。供 Agent 新通知自动弹出调用。
+        /// </summary>
+        public void EnsureVisible()
+        {
+            if (!IsVisible) Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                const uint flags = NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOMOVE | NativeMethods.SWP_SHOWWINDOW;
+                // 双阶段 Z 序提升，确保真正跃居前台
+                NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0, flags);
+                NativeMethods.SetWindowPos(hwnd, _isPinned
+                    ? NativeMethods.HWND_TOPMOST
+                    : NativeMethods.HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                NativeMethods.ForceSetForegroundWindow(hwnd);
+            }
+            Activate();
+        }
+
         public void ToggleVisibility()
         {
             var hwnd = new WindowInteropHelper(this).Handle;
@@ -684,13 +715,43 @@ namespace PinToDesk
 
         private void EventBtn_Click(object sender, RoutedEventArgs e)
         {
+            EnsureEventWindow().Show();
+            _eventWindow!.Activate();
+        }
+
+        /// <summary>确保事件窗口已创建并加载（供日历按钮与新建事件共用）。</summary>
+        private EventWindow EnsureEventWindow()
+        {
             if (_eventWindow == null || !_eventWindow.IsLoaded)
             {
-                _eventWindow = new EventWindow(_eventService);
-                _eventWindow.Owner = this;
+                _eventWindow = new EventWindow(_eventService)
+                {
+                    Owner = this
+                };
             }
-            _eventWindow.Show();
-            _eventWindow.Activate();
+            return _eventWindow;
+        }
+
+        /// <summary>新建事件：打开事件窗口并直接弹出新建对话框。</summary>
+        private void NewEventBtn_Click(object sender, RoutedEventArgs e)
+        {
+            var win = EnsureEventWindow();
+            win.Show();
+            win.Activate();
+            win.OpenNewEventDialog(DateTime.Today);
+        }
+
+        /// <summary>
+        /// 快捷键：Ctrl+N 新建事件。仅在主窗口处于显示状态时生效，避免全局热键抢占其他应用。
+        /// </summary>
+        private void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+        {
+            if (!IsVisible) return;
+            if (e.Key == Key.N && Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+            {
+                e.Handled = true;
+                NewEventBtn_Click(this, e);
+            }
         }
 
         // ══════════════════════════════════════════════
@@ -1321,7 +1382,7 @@ namespace PinToDesk
             {
                 double savedLeft   = settings.TodoWindowLeft.Value;
                 double savedTop    = settings.TodoWindowTop.Value;
-                double savedWidth  = Math.Max(310, settings.TodoWindowWidth.Value); // 新增🗓️按钮，保证标题栏按钮组完整显示
+                double savedWidth  = Math.Max(330, settings.TodoWindowWidth.Value); // 新增📅新建事件按钮，保证标题栏按钮组完整显示
                 double savedHeight = Math.Max(MinHeight, settings.TodoWindowHeight.Value);
 
                 if (IsWindowBoundsVisible(savedLeft, savedTop, savedWidth, savedHeight))

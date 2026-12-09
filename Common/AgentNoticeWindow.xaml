@@ -120,6 +120,7 @@
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          ScrollViewer.VerticalScrollBarVisibility="Auto"
                          ScrollViewer.CanContentScroll="False"
+                         MouseLeftButtonUp="NoticeList_MouseLeftButtonUp"
                          MouseDoubleClick="NoticeList_MouseDoubleClick">
                     <ListBox.ItemTemplate>
                         <DataTemplate DataType="{x:Type local:AgentNotice}">
@@ -176,7 +177,7 @@
             <!-- 底部提示 -->
             <Border Grid.Row="2" BorderThickness="0,1,0,0"
                     BorderBrush="{DynamicResource ThemeSeparatorBrush}">
-                <TextBlock Text="💡 双击一条即可标记已处理" FontSize="10"
+                <TextBlock Text="💡 单击打开对应项目 · 双击标记已处理" FontSize="10"
                            Foreground="{DynamicResource ThemeTextTertiaryBrush}"
                            VerticalAlignment="Center" HorizontalAlignment="Center"/>
             </Border>

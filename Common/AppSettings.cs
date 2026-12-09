@@ -42,5 +42,9 @@ namespace PinToDesk.Common
         // ── 自定义快捷键设置 ────────────────────────────
         /// <summary>唤出 / 隐藏待办清单窗口（默认 Ctrl+D）</summary>
         public string HotkeyTodoTopToggle { get; set; } = "Ctrl+D";
+
+        // ── Agent 任务通知设置 ──────────────────────────
+        /// <summary>Agent 有新任务通知时自动唤出主窗口与侧边通知栏（默认开启）</summary>
+        public bool AgentNoticeAutoPopup { get; set; } = true;
     }
 }

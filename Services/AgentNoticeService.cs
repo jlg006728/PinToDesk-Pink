@@ -34,9 +34,34 @@ namespace PinToDesk.Services
         public AgentNoticeService()
         {
             LoadHandled();
+            CleanupStaleTempDirs();
             // 构造即读一次，便于诊断日志确认服务链路可用（与窗口显示时序解耦）
             var probe = ReadNotices();
             DiagnosticLogger.RecordStep("AgentNotice", $"服务初始化完成，探测到 {probe.Count} 条未处理通知");
+        }
+
+        /// <summary>
+        /// 清理旧版本遗留的 ptd_wpn_GUID 临时目录（历史每次读取新建一个、异常时未删除导致堆积）。
+        /// 只清理非当前进程使用的目录，避免误删正在使用的固定目录。
+        /// </summary>
+        private static void CleanupStaleTempDirs()
+        {
+            try
+            {
+                string current = "ptd_wpn_" + Environment.ProcessId.ToString();
+                int removed = 0;
+                foreach (var dir in Directory.EnumerateDirectories(Path.GetTempPath(), "ptd_wpn_*"))
+                {
+                    if (string.Equals(Path.GetFileName(dir), current, StringComparison.OrdinalIgnoreCase)) continue;
+                    try { Directory.Delete(dir, true); removed++; } catch { }
+                }
+                if (removed > 0)
+                    DiagnosticLogger.RecordStep("AgentNotice", $"清理历史遗留临时目录 {removed} 个");
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLogger.RecordStep("AgentNotice", $"清理临时目录失败: {ex.Message}");
+            }
         }
 
         private void LoadHandled()
@@ -77,20 +102,36 @@ namespace PinToDesk.Services
         public List<AgentNotice> ReadNotices()
         {
             var result = new List<AgentNotice>();
-            string? tmpDir = null;
+            // 固定临时目录（每实例一个）：避免每次读取都新建目录导致历史残留堆积撑爆磁盘
+            string tmpDir = Path.Combine(Path.GetTempPath(), "ptd_wpn_" + Environment.ProcessId.ToString());
             try
             {
                 if (!File.Exists(WpnDb)) return result;
 
-                // 复制数据库三件套到临时目录（原库被 WpnUserService 独占，直接读会锁）
-                tmpDir = Path.Combine(Path.GetTempPath(), "ptd_wpn_" + Guid.NewGuid().ToString("N"));
+                // 复制数据库三件套到固定临时目录（原库被 WpnUserService 独占，直接读会锁）
                 Directory.CreateDirectory(tmpDir);
                 foreach (var suffix in new[] { "", "-wal", "-shm" })
                 {
                     var src = WpnDb + suffix;
+                    var dst = Path.Combine(tmpDir, "wpndatabase.db" + suffix);
+                    // 先清掉上次的旧副本：SQLite 关闭后 -shm/-wal 仍可能被内存映射，
+                    // 直接 File.Copy 覆盖会失败，必须先删除
+                    if (File.Exists(dst))
+                    {
+                        try { File.Delete(dst); } catch { }
+                    }
                     if (File.Exists(src))
                     {
-                        File.Copy(src, Path.Combine(tmpDir, "wpndatabase.db" + suffix), true);
+                        // 源文件可能正被内存映射（-shm 尤其常见），加简短重试；
+                        // 若 -shm/-wal 最终仍无法复制则容忍跳过（SQLite 只读可从主库恢复）
+                        bool copied = false;
+                        for (int retry = 0; retry < 3; retry++)
+                        {
+                            try { File.Copy(src, dst, true); copied = true; break; }
+                            catch (IOException) { System.Threading.Thread.Sleep(120); }
+                        }
+                        if (!copied && suffix.Length > 0)
+                            try { if (File.Exists(dst)) File.Delete(dst); } catch { }
                     }
                 }
 
@@ -153,6 +194,7 @@ namespace PinToDesk.Services
                             StatusText = first,
                             Title = texts.Count > 1 ? texts[1] : first,
                             Detail = texts.Count > 2 ? texts[2] : (texts.Count > 1 ? texts[1] : ""),
+                            Launch = ParseToastLaunch(payload),
                         };
 
                         // 若第一条是纯状态词（如"任务已完成"），标题取第二条、状态仍用第一条；
@@ -184,10 +226,7 @@ namespace PinToDesk.Services
             }
             finally
             {
-                if (tmpDir != null)
-                {
-                    try { Directory.Delete(tmpDir, true); } catch { }
-                }
+                // 固定目录保留给下次复用；仅在构造时清理历史遗留目录
             }
 
             // 时间升序（最早完成的排最前），再按 Id 兜底稳定排序
@@ -227,6 +266,30 @@ namespace PinToDesk.Services
             }
             catch { }
             return dict;
+        }
+
+        /// <summary>从 toast XML 的 &lt;toast launch="..."&gt; 根节点提取激活参数/深链。</summary>
+        private static string ParseToastLaunch(string payload)
+        {
+            if (string.IsNullOrWhiteSpace(payload)) return string.Empty;
+            try
+            {
+                var doc = XDocument.Parse(payload);
+                var root = doc.Root;
+                if (root != null)
+                {
+                    var attr = root.Attribute("launch");
+                    if (attr != null && !string.IsNullOrWhiteSpace(attr.Value))
+                        return System.Net.WebUtility.HtmlDecode(attr.Value).Trim();
+                }
+            }
+            catch
+            {
+                var m = Regex.Match(payload, @"<toast[^>]*\blaunch\s*=\s*""([^""]*)""", RegexOptions.IgnoreCase);
+                if (m.Success)
+                    return System.Net.WebUtility.HtmlDecode(m.Groups[1].Value).Trim();
+            }
+            return string.Empty;
         }
 
         private static List<string> ParseToastTexts(string payload)

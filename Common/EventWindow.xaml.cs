@@ -216,14 +216,31 @@ namespace PinToDesk.Common
         // ══════════════════════════════════════════════
         // 事件增删改
         // ══════════════════════════════════════════════
-        private void AddEventBtn_Click(object sender, RoutedEventArgs e)
+        private void AddEventBtn_Click(object sender, RoutedEventArgs e) => OpenNewEventDialog(_selectedDate);
+
+        /// <summary>供主窗口 Ctrl+N / 新建事件按钮调用：打开新建事件对话框并保存。</summary>
+        public void OpenNewEventDialog(DateTime? date = null)
         {
-            var dlg = new EventEditDialog(_selectedDate);
-            dlg.Owner = this;
+            if (!IsLoaded)
+            {
+                // 窗口尚未 Loaded 时先强制完成加载，保证事件列表就绪
+                Show();
+            }
+            RefreshEvents();
+            var target = date ?? DateTime.Today;
+            var dlg = new EventEditDialog(target)
+            {
+                Owner = this
+            };
             if (dlg.ShowDialog() == true && dlg.Result != null)
             {
                 _allEvents.Add(dlg.Result);
                 PersistEvents();
+                // 跳到新事件所在日期并刷新视图
+                _selectedDate = dlg.Result.EventDate.Date;
+                _viewMonth = new DateTime(_selectedDate.Year, _selectedDate.Month, 1);
+                RenderCalendar();
+                ShowDayDetail(_selectedDate);
                 RefreshDayEvents();
                 DiagnosticLogger.RecordStep("Event", $"新建事件 {dlg.Result.Title} @ {dlg.Result.EventDate:yyyy-MM-dd}");
             }

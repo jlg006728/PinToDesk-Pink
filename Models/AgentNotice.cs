@@ -28,6 +28,10 @@ namespace PinToDesk.Models
         /// <summary>通知到达时间（本地时间）</summary>
         public DateTime ArrivedAt { get; set; }
 
+        /// <summary>通知的激活参数/深链（来自 toast launch 属性），单击时用于打开对应应用与项目。
+        /// 例：workbuddy://task-notification?sessionId=xxx 或 type=click&amp;tag=xxx</summary>
+        public string Launch { get; set; } = string.Empty;
+
         /// <summary>状态对应的图标（少女风 emoji）</summary>
         public string StatusIcon
         {

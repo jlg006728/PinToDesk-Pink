@@ -68,7 +68,7 @@ namespace PinToDesk
             _todoWindow.SetTray(_trayHelper);
 
             // 2.1 Agent 任务通知侧边栏：跟随待办主窗口显隐与位置
-            _agentNoticeWindow = new AgentNoticeWindow();
+            _agentNoticeWindow = new AgentNoticeWindow(_settingsManager);
             _agentNoticeWindow.BindOwner(_todoWindow);
 
             // 3. 开启低级键盘钩子，注册全局快捷键并监听偏好设置热重载
