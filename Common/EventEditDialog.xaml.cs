@@ -37,6 +37,7 @@ namespace PinToDesk.Common
                 RemindHoursBox.Text = editing.RemindHours.ToString();
                 RemindMinutesBox.Text = editing.RemindMinutes.ToString();
                 NotesBox.Text = editing.Notes;
+                SelectRepeatByTag(editing.RepeatRule);
             }
             else
             {
@@ -54,6 +55,10 @@ namespace PinToDesk.Common
             RemindDaysBox.TextChanged += (_, _) => UpdatePreview();
             RemindHoursBox.TextChanged += (_, _) => UpdatePreview();
             RemindMinutesBox.TextChanged += (_, _) => UpdatePreview();
+
+            // 时间输入框失焦自动规范化：09 → 09:00，避免用户误以为没生效
+            StartBox.LostFocus += TimeBox_LostFocus;
+            EndBox.LostFocus += TimeBox_LostFocus;
             UpdatePreview();
 
             TitleBox.Focus();
@@ -90,12 +95,91 @@ namespace PinToDesk.Common
             RemindPreview.Text = parts.Count == 0 ? "⏰ 不提醒" : "⏰ 提前 " + string.Join(" ", parts) + " 提醒";
         }
 
+        private void SelectRepeatByTag(string tag)
+        {
+            for (int i = 0; i < RepeatCombo.Items.Count; i++)
+            {
+                if (RepeatCombo.Items[i] is System.Windows.Controls.ComboBoxItem item &&
+                    string.Equals(item.Tag?.ToString(), tag, StringComparison.OrdinalIgnoreCase))
+                {
+                    RepeatCombo.SelectedIndex = i;
+                    return;
+                }
+            }
+            RepeatCombo.SelectedIndex = 0;
+        }
+
+        /// <summary>
+        /// 智能时间解析：
+        /// - "09:00"/"9:00"      → 09:00
+        /// - "09"/"9"/"17"       → 09:00 / 09:00 / 17:00（纯数字按小时，分钟补 00）
+        /// - "930"/"1730"        → 09:30 / 17:30（3~4 位数字按 HHmm）
+        /// - "9点"/"9点30"/"17时" → 对应时间
+        /// 完全无法识别时返回 false。
+        /// </summary>
+        private static bool TryParseTimeSmart(string text, out TimeSpan result)
+        {
+            result = default;
+            string s = (text ?? "").Trim();
+            if (s.Length == 0) return false;
+
+            // 1) 标准 时:分
+            if (TimeSpan.TryParseExact(s, new[] { @"hh\:mm", @"h\:mm", @"hh:mm", @"h:mm" },
+                    CultureInfo.InvariantCulture, out var t) && t < TimeSpan.FromDays(1))
+            {
+                result = t;
+                return true;
+            }
+
+            // 2) 中文写法：9点 / 9点30 / 9点30分 / 17时
+            var cn = Regex.Match(s, @"^(\d{1,2})\s*[点时:：]\s*(\d{1,2})?\s*分?$");
+            if (cn.Success)
+            {
+                int h = int.Parse(cn.Groups[1].Value);
+                int m = cn.Groups[2].Success ? int.Parse(cn.Groups[2].Value) : 0;
+                if (h >= 0 && h <= 23 && m >= 0 && m <= 59)
+                {
+                    result = new TimeSpan(h, m, 0);
+                    return true;
+                }
+            }
+
+            // 3) 纯数字：1~2 位按小时；3~4 位按 HHmm
+            var digits = Regex.Match(s, @"^(\d{1,4})$");
+            if (digits.Success)
+            {
+                string d = digits.Groups[1].Value;
+                int h, m;
+                if (d.Length <= 2)
+                {
+                    h = int.Parse(d);
+                    m = 0;
+                }
+                else
+                {
+                    h = int.Parse(d.Substring(0, d.Length - 2));
+                    m = int.Parse(d.Substring(d.Length - 2));
+                }
+                if (h >= 0 && h <= 23 && m >= 0 && m <= 59)
+                {
+                    result = new TimeSpan(h, m, 0);
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         private static TimeSpan ParseTime(string text, TimeSpan fallback)
         {
-            if (TimeSpan.TryParseExact(text.Trim(), new[] { @"hh\:mm", @"h\:mm", @"hh:mm", @"h:mm" },
-                    CultureInfo.InvariantCulture, out var t))
-                return t;
-            return fallback;
+            return TryParseTimeSmart(text, out var t) ? t : fallback;
+        }
+
+        // 时间框失焦时规范化显示：把 "12" 变成 "12:00"，让用户直观看到识别结果
+        private void TimeBox_LostFocus(object sender, RoutedEventArgs e)
+        {
+            if (sender is System.Windows.Controls.TextBox box && TryParseTimeSmart(box.Text, out var t))
+                box.Text = t.ToString(@"hh\:mm");
         }
 
         private void SaveBtn_Click(object sender, RoutedEventArgs e)
@@ -110,10 +194,14 @@ namespace PinToDesk.Common
 
             DateTime date = DatePicker.SelectedDate ?? DateTime.Today;
             var item = _editing ?? new EventItem();
+            string repeat = (RepeatCombo.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag?.ToString() ?? "none";
+            item.RepeatRule = repeat;
+            if (repeat != "none" && item.SeriesId == Guid.Empty) item.SeriesId = Guid.NewGuid();
             item.Title = title;
             item.EventDate = date;
-            item.StartTime = ParseTime(StartBox.Text, new TimeSpan(9, 0, 0));
-            item.EndTime = ParseTime(EndBox.Text, new TimeSpan(10, 0, 0));
+            // 编辑时若输入无法识别，保留原时间而不是回退到默认值（避免"改了却没生效"的错觉）
+            item.StartTime = ParseTime(StartBox.Text, _editing?.StartTime ?? new TimeSpan(9, 0, 0));
+            item.EndTime = ParseTime(EndBox.Text, _editing?.EndTime ?? new TimeSpan(10, 0, 0));
             item.RemindDays = ParseNum(RemindDaysBox.Text);
             item.RemindHours = ParseNum(RemindHoursBox.Text);
             item.RemindMinutes = ParseNum(RemindMinutesBox.Text);

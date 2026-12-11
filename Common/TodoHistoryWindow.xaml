@@ -58,6 +58,7 @@
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="40"/>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="28"/>
             </Grid.RowDefinitions>
@@ -75,7 +76,24 @@
                         HorizontalAlignment="Right" Margin="0,0,8,0" Click="CloseBtn_Click"/>
             </Grid>
 
-            <ListBox Grid.Row="1" x:Name="HistoryList"
+            <!-- 耗时复盘统计面板 -->
+            <Border Grid.Row="1" Margin="8,4,8,2" Padding="9,7" CornerRadius="10"
+                    Background="{DynamicResource ThemeCardBackgroundBrush}"
+                    BorderBrush="{DynamicResource ThemeCardBorderBrush}" BorderThickness="1">
+                <StackPanel>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="⏳" FontSize="12" Margin="0,0,5,0"/>
+                        <TextBlock x:Name="StatsToday" Text="今日专注 --" FontSize="10.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource ThemeTextPrimaryBrush}"/>
+                        <TextBlock x:Name="StatsWeek" Text="本周 --" FontSize="10.5" Margin="12,0,0,0"
+                                   Foreground="{DynamicResource ThemeTextSecondaryBrush}"/>
+                    </StackPanel>
+                    <TextBlock x:Name="StatsImportant" Text="💖 重要任务耗时占比 --" FontSize="10" Margin="0,4,0,0"
+                               Foreground="{DynamicResource ThemeTextTertiaryBrush}"/>
+                </StackPanel>
+            </Border>
+
+            <ListBox Grid.Row="2" x:Name="HistoryList"
                      Background="Transparent" BorderThickness="0"
                      ItemContainerStyle="{StaticResource HistItem}"
                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
@@ -119,7 +137,7 @@
                 </ListBox.ItemTemplate>
             </ListBox>
 
-            <Border Grid.Row="2" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource ThemeSeparatorBrush}">
+            <Border Grid.Row="3" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource ThemeSeparatorBrush}">
                 <TextBlock Text="🌸 以每日凌晨 4:00 为新一天起点" FontSize="9.5"
                            Foreground="{DynamicResource ThemeTextTertiaryBrush}"
                            VerticalAlignment="Center" HorizontalAlignment="Center"/>

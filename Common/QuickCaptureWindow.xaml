@@ -1,0 +1,27 @@
+<Window x:Class="PinToDesk.Common.QuickCaptureWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="QuickCapture" Width="420" Height="120"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        Topmost="True" ShowInTaskbar="False" ShowActivated="True"
+        WindowStartupLocation="Manual" ResizeMode="NoResize">
+    <Border CornerRadius="14" Padding="14,10"
+            Background="#F6FFF3F9"
+            BorderBrush="#FFF48FBB" BorderThickness="1.5">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,6">
+                <TextBlock Text="✨" FontSize="13" Margin="0,0,6,0"/>
+                <TextBlock Text="极速录入" FontSize="11" FontWeight="SemiBold" Foreground="#FFB31562"/>
+                <TextBlock Text="  回车保存 · Esc 取消" FontSize="9.5" Foreground="#FFC99BB6" Margin="8,1,0,0"/>
+            </StackPanel>
+            <TextBox x:Name="InputBox" Grid.Row="1" FontSize="14" Padding="10,4"
+                     VerticalContentAlignment="Center" BorderThickness="0"
+                     Background="Transparent" Foreground="#FF4A2A3A" CaretBrush="#FFD6336C"
+                     KeyDown="InputBox_KeyDown"/>
+        </Grid>
+    </Border>
+</Window>

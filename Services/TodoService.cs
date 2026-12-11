@@ -15,6 +15,9 @@ namespace PinToDesk.Services
     {
         private readonly JsonLinesStorage<TodoItem> _storage;
 
+        /// <summary>应用自身写盘前回调，用于抑制热重载误触发（由 App 注入）</summary>
+        public static Action? SelfWriteSuppress;
+
         public TodoService()
         {
             _storage = new JsonLinesStorage<TodoItem>(AppPaths.Todos);
@@ -79,6 +82,7 @@ namespace PinToDesk.Services
         public void SaveTodos(IEnumerable<TodoItem> items)
         {
             if (items == null) return;
+            SelfWriteSuppress?.Invoke();
             int order = 0;
             foreach (var item in items)
             {

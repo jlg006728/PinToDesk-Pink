@@ -18,8 +18,43 @@ namespace PinToDesk.Models
         private int _remindHours = 0;
         private int _remindMinutes = 30;
         private string _notes = string.Empty;
+        private string _repeatRule = "none";       // none/weekly/monthly/yearly/lunar
+        private Guid? _linkedTodoId = null;        // 关联待办（双向）
+        private bool _reminderFired = false;       // 提醒是否已触发（用于"一键转待办"）
+        private Guid _seriesId = Guid.Empty;       // 重复序列 Id（同一规则的事件共享）
 
         public Guid Id { get; set; } = Guid.NewGuid();
+
+        /// <summary>重复规则：none / weekly / monthly / yearly / lunar(农历每年)</summary>
+        public string RepeatRule
+        {
+            get => _repeatRule;
+            set
+            {
+                if (_repeatRule != value) { _repeatRule = value ?? "none"; OnPropertyChanged(nameof(RepeatRule)); OnPropertyChanged(nameof(RepeatText)); }
+            }
+        }
+
+        /// <summary>关联待办 Id（双向关联）</summary>
+        public Guid? LinkedTodoId
+        {
+            get => _linkedTodoId;
+            set { _linkedTodoId = value; OnPropertyChanged(nameof(LinkedTodoId)); }
+        }
+
+        /// <summary>提醒是否已触发（提醒后未处理，可一键转为今日重要待办）</summary>
+        public bool ReminderFired
+        {
+            get => _reminderFired;
+            set { _reminderFired = value; OnPropertyChanged(nameof(ReminderFired)); }
+        }
+
+        /// <summary>重复序列 Id（编辑/删除某次实例时用于定位整组）</summary>
+        public Guid SeriesId
+        {
+            get => _seriesId;
+            set { _seriesId = value; OnPropertyChanged(nameof(SeriesId)); }
+        }
 
         /// <summary>事件标题</summary>
         public string Title
@@ -161,6 +196,16 @@ namespace PinToDesk.Models
                 return parts.Count == 0 ? "不提醒" : "提前 " + string.Join(" ", parts);
             }
         }
+
+        [JsonIgnore]
+        public string RepeatText => _repeatRule switch
+        {
+            "weekly" => "🔁 每周",
+            "monthly" => "🔁 每月",
+            "yearly" => "🔁 每年",
+            "lunar" => "🏮 农历每年",
+            _ => string.Empty
+        };
 
         /// <summary>提醒触发的绝对时刻（开始时间 - 提前量）</summary>
         [JsonIgnore]

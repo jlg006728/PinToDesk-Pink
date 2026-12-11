@@ -21,6 +21,13 @@ using WinPanel  = System.Windows.Controls.Panel;
 
 namespace PinToDesk
 {
+    /// <summary>主页"未来几天事件"速览条目的轻量显示模型</summary>
+    public sealed class EventBrief
+    {
+        public string DayLabel { get; set; } = string.Empty;
+        public string Summary { get; set; } = string.Empty;
+    }
+
     public partial class MainWindow : Window
     {
         private readonly ObservableCollection<TodoItem> _items = new();
@@ -40,6 +47,8 @@ namespace PinToDesk
         private TodoItem? _dragItem;
         private System.Windows.Controls.ListViewItem? _dragContainer;
         private bool _isDragging = false;
+        // 双击：在隧道阶段用 ClickCount 判定，防止被拖拽分支的 e.Handled 吞掉冒泡的 MouseDoubleClick
+        private long _lastDoubleClickTick = 0;
         private int _dragStartIndex = -1;
         private int _targetDropIndex = -1;
         private double _dragGrabOffsetY = 0;
@@ -65,6 +74,17 @@ namespace PinToDesk
         // 计时器：每秒刷新正计时/倒计时显示
         private readonly DispatcherTimer _timerTick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         private readonly HashSet<Guid> _remindedItems = new();
+
+        // 今日日程预警条：缓存当日事件，避免每秒读磁盘
+        private readonly List<EventItem> _todayAgendaEvents = new();
+        private DateTime _agendaCacheDay = DateTime.MinValue;
+
+        // 主页下方"未来几天事件"速览：常驻提示，避免用户忘记近期安排
+        private readonly ObservableCollection<EventBrief> _upcomingEvents = new();
+        private DateTime _upcomingCacheDay = DateTime.MinValue;
+
+        // 悬浮迷你胶囊：主面板隐藏时显示当前计时任务
+        private MiniCapsuleWindow? _miniCapsule;
 
         private const int WM_SHOWWINDOW = 0x0018;
         private const int WM_WINDOWPOSCHANGING = 0x0046;
@@ -93,10 +113,54 @@ namespace PinToDesk
             {
                 StopPassThroughMonitor();
                 Hide();
+                // 主窗隐藏时把本应用的其他可见窗口一起收起（完成历史/事件/偏好设置/关于/速录/通知栏）。
+                // 这些窗口此前是独立的，主窗 Hide 不会级联，导致 Ctrl+D 后它们仍浮在桌面上。
+                HideOwnSubWindows();
             }
             finally
             {
                 _isExplicitlyHiding = false;
+            }
+        }
+
+        /// <summary>
+        /// 判断某个 HWND 是否属于本应用自己的窗口（含完成历史、事件、通知栏等附属窗口）。
+        /// Ctrl+D 的遮挡探测中，自己的子窗口盖在主窗上不应被误判成"被外部应用遮挡"
+        /// ——那会走置顶分支而不是隐藏，正是"隐藏后仍有窗口残留"的根因。
+        /// </summary>
+        private static bool IsOwnAppWindow(IntPtr h)
+        {
+            if (h == IntPtr.Zero) return false;
+            try
+            {
+                foreach (Window w in System.Windows.Application.Current.Windows)
+                {
+                    if (w == null || !w.IsLoaded) continue;
+                    var wh = new WindowInteropHelper(w).Handle;
+                    if (wh != IntPtr.Zero && wh == h) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        /// <summary>
+        /// 隐藏本应用除主窗外的所有可见窗口。迷你胶囊单独管理（主窗隐藏后可能正需要它显示计时），故跳过。
+        /// </summary>
+        private void HideOwnSubWindows()
+        {
+            try
+            {
+                foreach (Window w in System.Windows.Application.Current.Windows.Cast<Window>().ToList())
+                {
+                    if (ReferenceEquals(w, this)) continue;
+                    if (w is MiniCapsuleWindow) continue;
+                    if (w.IsVisible) w.Hide();
+                }
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLogger.RecordStep("Window", $"隐藏附属窗口失败: {ex.Message}");
             }
         }
 
@@ -108,10 +172,68 @@ namespace PinToDesk
                 {
                     StartPassThroughMonitor();
                 }
+                // 主窗重新显示：收起胶囊，并同步一次未来事件速览（确保打开即见最新安排）
+                _miniCapsule?.Hide();
+                RefreshUpcomingEvents();
             }
             else
             {
                 StopPassThroughMonitor();
+                // 主窗隐藏：若有正在计时的任务，显示胶囊
+                UpdateMiniCapsule();
+            }
+        }
+
+        /// <summary>按当前设置与可见性，更新迷你胶囊的显示内容与显隐</summary>
+        private void UpdateMiniCapsule()
+        {
+            bool enabled = _settingsManager.Settings.MiniCapsuleEnabled;
+            var running = _items.FirstOrDefault(i => i.HasTimer && i.TimerRunning);
+            if (!enabled || IsVisible || running == null)
+            {
+                _miniCapsule?.Hide();
+                return;
+            }
+            if (_miniCapsule == null)
+            {
+                _miniCapsule = new MiniCapsuleWindow(this);
+            }
+            _miniCapsule.Bind(running);
+        }
+
+        /// <summary>供迷你胶囊暂停/继续按钮调用，持久化计时状态</summary>
+        public void PersistTimerState()
+        {
+            _todoService.SaveTodos(_items);
+            UpdateMiniCapsule();
+        }
+
+        /// <summary>供 Agent 通知侧边栏等调用托盘气泡提醒</summary>
+        public void ShowBalloon(string title, string text)
+        {
+            _tray?.ShowBalloon(title, text);
+        }
+
+        /// <summary>
+        /// 本机托盘气泡 + 可选微信推送。始终先弹本机气泡；
+        /// 微信推送为异步 fire-and-forget，失败绝不影响提醒主流程。
+        /// </summary>
+        private void ShowBalloonAndPush(string title, string text)
+        {
+            _tray?.ShowBalloon(title, text);
+
+            try
+            {
+                var settings = _settingsManager.Settings;
+                if (!settings.WechatPushEnabled || string.IsNullOrWhiteSpace(settings.WechatPushKey))
+                {
+                    return;
+                }
+                _ = PinToDesk.Services.WechatPushService.SendAsync(settings, title, text);
+            }
+            catch
+            {
+                // 微信推送失败不影响本机提醒
             }
         }
 
@@ -145,10 +267,15 @@ namespace PinToDesk
                 _todoService.SaveTodos(_items);
             TodoList.ItemsSource = _items;
 
+            // 主页下方"未来几天事件"速览：常驻显示，打开即可想起近期安排
+            UpcomingEventsList.ItemsSource = _upcomingEvents;
+            RefreshUpcomingEvents();
+
             // 每分钟刷新倒计时、检查到期提醒，并把跨日凌晨4点的已完成任务归档
             _reminderTimer.Tick += (s, e) =>
             {
                 RefreshCountdownAndRemind();
+                RefreshUpcomingEvents();
                 if (_todoArchiveService.ArchiveFinished(_items) > 0)
                     _todoService.SaveTodos(_items);
             };
@@ -165,9 +292,11 @@ namespace PinToDesk
                         // 到时：停止计时并弹一次提醒
                         item.TimerRunning = false;
                         item.TimerStart = null;
-                        _tray?.ShowBalloon("⏰ 倒计时结束", $"「{item.Title}」计时到啦～");
+                        ShowBalloonAndPush("⏰ 倒计时结束", $"「{item.Title}」计时到啦～");
                     }
                 }
+                RefreshAgendaBar();
+                _miniCapsule?.Tick();
             };
             _timerTick.Start();
 
@@ -255,6 +384,15 @@ namespace PinToDesk
 
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
+            // 0. 守护进程广播的强制唤出消息：Ctrl+D 且主程序在跑时触发
+            if (msg == GuardService.ForceShowMessage)
+            {
+                DiagnosticLogger.RecordStep("Guard", $"主窗收到强制唤出消息 msg={msg}");
+                ForceShow();
+                handled = true;
+                return IntPtr.Zero;
+            }
+
             // 1. 免疫 Win + D（显示桌面）：多重防御拦截
             // A. 拦截系统命令最小化 (Win+M 或 Win+D 触发的最小化)
             if (msg == WM_SYSCOMMAND && (wParam.ToInt32() & 0xFFF0) == SC_MINIMIZE)
@@ -366,7 +504,16 @@ namespace PinToDesk
         {
             if (e.ClickCount == 1)
             {
-                NativeMethods.DragMoveWithBounds(this);
+                // 普通拖动：自由跟随 + 松手边界回弹；不再做贴边收起/悬停展开。
+                _isDragging = true;
+                try
+                {
+                    NativeMethods.DragMoveWithBounds(this);
+                }
+                finally
+                {
+                    _isDragging = false;
+                }
                 SaveWindowBounds();
             }
         }
@@ -477,11 +624,15 @@ namespace PinToDesk
                 return;
             }
 
-            // 顶部区域：涵盖 TitleBar 范围（高度 40px，向外宽容 4px 缓冲区以便顺滑移入）
-            double barHeight = TitleBar.ActualHeight > 0 ? TitleBar.ActualHeight : 40;
-            bool inTitleBarZone = (relPos.X >= 0 && relPos.X <= ActualWidth && relPos.Y >= 0 && relPos.Y <= barHeight + 4);
+            // 智能穿透：鼠标进入窗口任意位置即临时解除穿透、显示标题栏按钮，
+            // 让待办条项双击 / 空白双击 / 完成勾选等全部可交互；鼠标移出窗口再恢复穿透。
+            // （旧版只recognize标题栏热区，导致列表内容区始终 WS_EX_TRANSPARENT，
+            //   点击全部穿透到下层——双击、打勾因此全部失效。）
+            const double margin = 4; // 边缘缓冲，避免边界抖动反复切换
+            bool inWindowZone = (relPos.X >= -margin && relPos.X <= ActualWidth + margin &&
+                                 relPos.Y >= -margin && relPos.Y <= ActualHeight + margin);
 
-            if (inTitleBarZone)
+            if (inWindowZone)
             {
                 if (!_isPassThroughHovered)
                 {
@@ -567,8 +718,9 @@ namespace PinToDesk
                 if (dlg.ShowDialog() == true && !string.IsNullOrWhiteSpace(dlg.ResultText))
                 {
                     AddTodoItem(dlg.ResultText, dlg.DueDate, dlg.Priority, dlg.RepeatRule, dlg.ReminderEnabled,
-                                dlg.TimerMode, dlg.TimerTargetSec);
-                    DiagnosticLogger.RecordStep("Todo", $"新建待办完成 (Len={dlg.ResultText.Length})");
+                                dlg.TimerMode, dlg.TimerTargetSec,
+                                remindDays: dlg.RemindDays, remindHours: dlg.RemindHours, remindMinutes: dlg.RemindMinutes);
+                    DiagnosticLogger.RecordStep("Todo", $"新建待办完成 (Len={dlg.ResultText.Length}, 提前 {dlg.RemindDays}天{dlg.RemindHours}时{dlg.RemindMinutes}分提醒)");
                 }
             }
             finally
@@ -579,21 +731,39 @@ namespace PinToDesk
 
         private void TodoList_MouseDoubleClick(object sender, MouseButtonEventArgs e)
         {
+            DiagnosticLogger.RecordStep("Todo", "MouseDoubleClick 冒泡到达");
+            HandleTodoDoubleClick(e.OriginalSource as DependencyObject);
+        }
+
+        /// <summary>
+        /// 日程条项双击统一处理：点在条项上=编辑，点在空白=新建。
+        /// 隧道阶段与冒泡阶段共用，用时间戳防重入，避免弹出两次弹窗。
+        /// </summary>
+        private void HandleTodoDoubleClick(DependencyObject? originalSource)
+        {
             if (IsPreferencesWindowOpen) return;
 
-            var src = e.OriginalSource as DependencyObject;
-            while (src != null)
+            // 防重入：隧道 PreviewMouseLeftButtonUp 与冒泡 MouseDoubleClick 可能连续到达
+            long now = Environment.TickCount64;
+            if (now - _lastDoubleClickTick < 400) return;
+            _lastDoubleClickTick = now;
+
+            // 点在按钮上交给按钮自身处理（编辑/删除悬浮按钮）
+            var src = originalSource;
+            while (src != null && src != TodoList)
             {
                 if (src is System.Windows.Controls.Button) return;
                 src = VisualTreeHelper.GetParent(src);
             }
 
-            if (e.OriginalSource is FrameworkElement fe && fe.DataContext is TodoItem item)
+            if (originalSource is FrameworkElement fe && fe.DataContext is TodoItem item)
             {
+                DiagnosticLogger.RecordStep("Todo", "双击条项→打开编辑弹窗");
                 ShowEditDialog(item);
                 return;
             }
 
+            DiagnosticLogger.RecordStep("Todo", "双击空白→新建待办弹窗");
             ShowCreateTodoDialog();
         }
 
@@ -639,6 +809,50 @@ namespace PinToDesk
             Activate();
         }
 
+        /// <summary>
+        /// 强制唤出主窗（Ctrl+D / 守护进程调用）：
+        /// 无条件显示、还原最小化、脱离穿透模式、置顶激活并显示侧栏。
+        /// 与 ToggleVisibility 不同，这里永远不会把窗口隐藏。
+        /// </summary>
+        public void ForceShow()
+        {
+            if (App.IsExiting) return;
+            if (_isPassThrough) ApplyPassThroughState(false);
+
+            if (!IsVisible) Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                const uint flags = NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOMOVE | NativeMethods.SWP_SHOWWINDOW;
+                // 经典双阶段 Z 序提升，确保跃居前台且不被 Win+D 压到桌面下
+                NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0, flags);
+                NativeMethods.SetWindowPos(hwnd, NativeMethods.HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                NativeMethods.ForceSetForegroundWindow(hwnd);
+            }
+            Activate();
+            DiagnosticLogger.RecordStep("Guard", "ForceShow 强制唤出主窗");
+        }
+
+        /// <summary>
+        /// Ctrl+D 统一切换：主窗 + Agent 通知栏作为一个整体一起显示/隐藏。
+        /// 由主进程自己用 WPF 原生 Show/Hide 执行，确保 IsVisibleChanged 正常触发，
+        /// 通知栏通过 BindOwner 的 IsVisibleChanged 订阅自动跟随（守护进程用 Win32 直接
+        /// ShowWindow 会绕过该事件，是"右边日程动了、左边通知栏不动"的根因）。
+        /// </summary>
+        public void ToggleMainAndNotices()
+        {
+            if (App.IsExiting) return;
+            // 复用 ToggleVisibility 的智能判断：主窗无遮挡（在最上层）→ 隐藏两窗；
+            // 主窗被遮挡或已隐藏 → 置顶唤出两窗。这正好覆盖视频里的场景：
+            // "点击空白处主窗被遮挡"后再按 Ctrl+D，应让主窗重新出现而不是误隐藏。
+            // 其内部的 SafeHide()/Show() 都是 WPF 原生调用，会触发 IsVisibleChanged，
+            // 通知栏经 BindOwner 订阅后自动跟随——这是与守护进程 Win32 直接操作的关键区别。
+            ToggleVisibility();
+            DiagnosticLogger.RecordStep("Guard", $"Ctrl+D toggle：主窗+通知栏一起切换（IsVisible={IsVisible}）");
+        }
+
         public void ToggleVisibility()
         {
             var hwnd = new WindowInteropHelper(this).Handle;
@@ -658,8 +872,12 @@ namespace PinToDesk
                 // 探测物理屏幕上覆盖在此坐标最上层的顶层窗口
                 IntPtr hitWnd = NativeMethods.WindowFromPoint(new NativeMethods.POINT { X = centerX, Y = centerY });
                 IntPtr hitRoot = hitWnd != IntPtr.Zero ? NativeMethods.GetAncestor(hitWnd, NativeMethods.GA_ROOT) : IntPtr.Zero;
+                IntPtr fgWnd = NativeMethods.GetForegroundWindow();
 
-                isUncovered = (hitRoot == hwnd || NativeMethods.GetForegroundWindow() == hwnd);
+                // 命中窗口/前台窗口只要是本应用自己的窗口（例如打开的"完成历史"盖在主窗上），
+                // 就视为"无遮挡"→ 执行隐藏并连带收起子窗口；否则会被误判成被外部应用遮挡而只置顶不隐藏。
+                isUncovered = (hitRoot == hwnd || fgWnd == hwnd
+                               || IsOwnAppWindow(hitRoot) || IsOwnAppWindow(fgWnd));
             }
 
             if (isUncovered)
@@ -728,8 +946,17 @@ namespace PinToDesk
                 {
                     Owner = this
                 };
+                // 事件窗口新增/编辑/删除后立即刷新主页，不再等每分钟定时器或下次显隐
+                _eventWindow.EventsChanged += EventWindow_EventsChanged;
             }
             return _eventWindow;
+        }
+
+        private void EventWindow_EventsChanged()
+        {
+            _agendaCacheDay = DateTime.MinValue;
+            RefreshAgendaBar();
+            RefreshUpcomingEvents();
         }
 
         /// <summary>新建事件：打开事件窗口并直接弹出新建对话框。</summary>
@@ -762,8 +989,21 @@ namespace PinToDesk
             if (sender is not System.Windows.Controls.TextBlock tb || tb.Tag is not Guid id) return;
             var item = _items.FirstOrDefault(i => i.Id == id);
             if (item == null || !item.HasTimer) return;
+
+            // 互斥计时锁（单任务专注模式）：开启时，开始本任务先暂停其他所有正在计时的条目
+            if (_settingsManager.Settings.FocusLockEnabled)
+            {
+                bool willStart = !item.TimerRunning;
+                if (willStart)
+                {
+                    foreach (var other in _items.Where(i => i.Id != id && i.TimerRunning))
+                        other.ToggleTimer(); // 暂停
+                }
+            }
+
             item.ToggleTimer();
             _todoService.SaveTodos(_items);
+            UpdateMiniCapsule();
         }
 
         private void TimerText_MouseRightButtonDown(object sender, MouseButtonEventArgs e)
@@ -773,6 +1013,7 @@ namespace PinToDesk
             if (item == null || !item.HasTimer) return;
             item.ResetTimer();
             _todoService.SaveTodos(_items);
+            UpdateMiniCapsule();
             e.Handled = true;
         }
 
@@ -826,6 +1067,8 @@ namespace PinToDesk
             if (item == null) return;
 
             bool completed = cb.IsChecked ?? false;
+            // 撤销快照：记录本次勾选前的完整数据状态
+            App.UndoRedo.Record(completed ? $"完成待办「{item.Title}」" : $"取消完成「{item.Title}」");
             item.IsCompleted = completed;
 
             // 重复日程：勾选完成时自动生成下一次
@@ -838,7 +1081,10 @@ namespace PinToDesk
                     DueDate = nextDue,
                     Priority = item.Priority,
                     RepeatRule = item.RepeatRule,
-                    ReminderEnabled = item.ReminderEnabled
+                    ReminderEnabled = item.ReminderEnabled,
+                    RemindDays = item.RemindDays,
+                    RemindHours = item.RemindHours,
+                    RemindMinutes = item.RemindMinutes
                 });
             }
 
@@ -846,6 +1092,7 @@ namespace PinToDesk
             SortCompletedToBottom();
             _todoService.SaveTodos(_items);
             _todoService.Flush();
+            UpdateEmptyPlaceholder(); // 立即刷新标题栏待办数量
         }
 
         private void RefreshCountdownAndRemind()
@@ -856,11 +1103,58 @@ namespace PinToDesk
             foreach (var item in _items.Where(i =>
                          i.ReminderEnabled && !i.IsCompleted && i.DueDate.HasValue))
             {
-                bool due = item.DueDate!.Value.Date <= DateTime.Today;
+                // 提醒时刻 = 截止时刻 - 提前量（提前量全 0 时即到期时刻提醒，兼容旧数据）
+                var remindAt = item.RemindAt;
+                if (!remindAt.HasValue) continue;
+
+                // 避免补弹：截止时刻已过去太久（超过 2 小时）的历史待办直接标记跳过
+                if (DateTime.Now > item.DueDate!.Value.AddHours(2))
+                {
+                    _remindedItems.Add(item.Id);
+                    continue;
+                }
+
+                bool due = remindAt.Value <= DateTime.Now;
                 if (due && _remindedItems.Add(item.Id))
                 {
-                    _tray?.ShowBalloon("🌸 日程提醒", $"「{item.Title}」{item.CountdownText}");
+                    string lead = item.RemindText == "到期时" ? "" : $"（{item.RemindText}）";
+                    ShowBalloonAndPush("🌸 日程提醒", $"「{item.Title}」{lead} {item.CountdownText}");
                 }
+            }
+
+            // 日历事件提醒：到达 RemindAt 且未触发过，弹 balloon 并记录 ReminderFired（供一键转待办）
+            try
+            {
+                var events = _eventService.LoadEvents();
+                var now = DateTime.Now;
+                bool changed = false;
+                foreach (var ev in events)
+                {
+                    if (ev.ReminderFired) continue;
+                    if (now >= ev.RemindAt && now <= ev.EventDate.Date.Add(ev.StartTime).AddMinutes(30))
+                    {
+                        ev.ReminderFired = true;
+                        changed = true;
+                        ShowBalloonAndPush("📅 事件提醒", $"「{ev.Title}」{ev.TimeRangeText}，可在「历」窗口一键转为今日待办");
+                    }
+                    // 过期太久的提醒直接标记，避免下次启动补弹
+                    else if (now > ev.EventDate.Date.Add(ev.StartTime).AddHours(2))
+                    {
+                        ev.ReminderFired = true;
+                        changed = true;
+                    }
+                }
+                if (changed)
+                {
+                    _eventService.SaveEvents(events);
+                    _agendaCacheDay = DateTime.MinValue;
+                    if (_eventWindow != null && _eventWindow.IsLoaded)
+                        _eventWindow.ReloadFromDisk();
+                }
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLogger.RecordStep("Event", $"事件提醒检查失败: {ex.Message}");
             }
         }
 
@@ -868,6 +1162,118 @@ namespace PinToDesk
         {
             EmptyPlaceholder.Visibility =
                 _items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+            // 标题栏速览：打开即看到还剩多少件要做的事，不用逐条数
+            if (HeaderTitleText != null)
+            {
+                int pending = _items.Count(i => !i.IsCompleted);
+                HeaderTitleText.Text = pending > 0
+                    ? $"🎀 小日程 · 待办 {pending} 🌸"
+                    : "🎀 小日程 · 全部完成 🌸";
+            }
+        }
+
+        /// <summary>
+        /// 刷新主页下方"未来几天事件"速览条：未来 7 天、最多 3 条，按凌晨 4 点日界计算"今天"。
+        /// 常驻显示，让用户打开主页就能想起近期安排；点击整条可打开事件日历。
+        /// </summary>
+        private void RefreshUpcomingEvents()
+        {
+            try
+            {
+                var today = DayBoundary.DayOf(DateTime.Now);
+                var events = _eventService.GetExpanded(today, 7)
+                    .Where(e => e.EventDate.Date >= today)
+                    .OrderBy(e => e.EventDate).ThenBy(e => e.StartTime)
+                    .ToList();
+
+                _upcomingEvents.Clear();
+                foreach (var e in events.Take(3))
+                {
+                    int days = (e.EventDate.Date - today).Days;
+                    string dayLabel = days <= 0 ? "今天"
+                                    : days == 1 ? "明天"
+                                    : days == 2 ? "后天"
+                                    : e.EventDate.ToString("M/d");
+                    string time = e.StartTime == TimeSpan.Zero ? string.Empty : e.StartTime.ToString(@"hh\:mm");
+                    string summary = string.IsNullOrEmpty(time) ? e.Title : $"{time} {e.Title}";
+                    _upcomingEvents.Add(new EventBrief { DayLabel = dayLabel, Summary = summary });
+                }
+
+                UpcomingMoreText.Text = events.Count > 3 ? $"还有 {events.Count - 3} 项 ›" : "›";
+                UpcomingEventsBar.Visibility = _upcomingEvents.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                _upcomingCacheDay = today;
+            }
+            catch
+            {
+                // 速览刷新失败不影响主待办功能
+            }
+        }
+
+        private void UpcomingEventsBar_Click(object sender, MouseButtonEventArgs e)
+        {
+            EventBtn_Click(sender, new RoutedEventArgs());
+        }
+
+        // ══════════════════════════════════════════════
+        // 今日日程预警条：下一事件倒计时（含重复事件展开）
+        // ══════════════════════════════════════════════
+        private void RefreshAgendaBar()
+        {
+            bool enabled = _settingsManager.Settings.AgendaBarEnabled;
+            if (!enabled)
+            {
+                AgendaBar.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            try
+            {
+                // 按天缓存 + 事件窗口改动时主动清空（见 _eventWindow 刷新处）
+                if (_agendaCacheDay != DateTime.Today)
+                {
+                    _agendaCacheDay = DateTime.Today;
+                    _todayAgendaEvents.Clear();
+                    _todayAgendaEvents.AddRange(_eventService.GetExpanded(DateTime.Today, 2)); // 今天 + 明天
+                }
+
+                int lead = Math.Max(0, _settingsManager.Settings.AgendaBarLeadMinutes);
+                var now = DateTime.Now;
+                // 找下一个尚未开始（或刚开始 lead 分钟内）的事件
+                var next = _todayAgendaEvents
+                    .Where(e =>
+                    {
+                        var start = e.EventDate.Date.Add(e.StartTime);
+                        return start >= now.AddMinutes(-1) && start <= now.AddMinutes(Math.Max(lead, 1440));
+                    })
+                    .OrderBy(e => e.EventDate.Date.Add(e.StartTime))
+                    .FirstOrDefault();
+
+                if (next == null)
+                {
+                    AgendaBar.Visibility = Visibility.Collapsed;
+                    return;
+                }
+
+                var startAt = next.EventDate.Date.Add(next.StartTime);
+                int minutes = (int)Math.Ceiling((startAt - now).TotalMinutes);
+                string timeText = minutes <= 0 ? "现在" :
+                    minutes < 60 ? $"还有 {minutes} 分钟" :
+                    $"还有 {minutes / 60} 小时 {minutes % 60} 分";
+                string dayText = next.EventDate.Date == DateTime.Today ? "" : "明天 ";
+                AgendaBarText.Text = $"{dayText}{next.StartTime:hh\\:mm} {next.Title} · {timeText}";
+                AgendaBar.Visibility = Visibility.Visible;
+            }
+            catch
+            {
+                AgendaBar.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        private void AgendaBar_Click(object sender, MouseButtonEventArgs e)
+        {
+            // 点击预警条直接打开事件日历并定位今天
+            EventBtn_Click(this, e);
         }
 
         // ══════════════════════════════════════════════
@@ -882,11 +1288,103 @@ namespace PinToDesk
             if (item != null) ShowEditDialog(item);
         }
 
-        public void AddTodoItem(string title, DateTime? dueDate = null,
-            string priority = "medium", string repeatRule = "none", bool reminderEnabled = false,
-            string timerMode = "none", long timerTargetSec = 0)
+        // ══════════════════════════════════════════════
+        // 待办右键菜单：排期到日历 / 编辑 / 删除
+        // ══════════════════════════════════════════════
+        private TodoItem? GetContextMenuItem()
         {
-            if (string.IsNullOrWhiteSpace(title)) return;
+            // ContextMenu 的 PlacementTarget 是 ListView；取当前选中项
+            return TodoList.SelectedItem as TodoItem;
+        }
+
+        /// <summary>点击子任务进度徽标：展开/折叠该待办的子任务列表</summary>
+        private void SubTaskToggle_Click(object sender, MouseButtonEventArgs e)
+        {
+            if (sender is not System.Windows.Controls.TextBlock tb || tb.Tag is not Guid id) return;
+            var item = _items.FirstOrDefault(i => i.Id == id);
+            if (item == null || !item.HasSubTasks) return;
+            item.SubTasksExpanded = !item.SubTasksExpanded;
+            e.Handled = true;
+        }
+
+        /// <summary>子任务勾选后持久化（从视觉树找到所属 TodoItem）</summary>
+        private void SubTaskList_Click(object sender, MouseButtonEventArgs e)
+        {
+            // 延迟到绑定更新完成后再保存
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                try { _todoService.SaveTodos(_items); } catch { }
+            }), System.Windows.Threading.DispatcherPriority.Background);
+        }
+
+        private void EditContextMenu_Click(object sender, RoutedEventArgs e)
+        {
+            var item = GetContextMenuItem();
+            if (item != null) ShowEditDialog(item);
+        }
+
+        private void DeleteContextMenu_Click(object sender, RoutedEventArgs e)
+        {
+            var item = GetContextMenuItem();
+            if (item == null) return;
+            DeleteTodoItem(item);
+        }
+
+        /// <summary>Timeboxing：把待办排期到日历，生成关联事件并双向关联</summary>
+        private void ScheduleToCalendar_Click(object sender, RoutedEventArgs e)
+        {
+            var item = GetContextMenuItem();
+            if (item == null) return;
+
+            // 默认日期：待办截止日或今天；默认时间段：09:00-10:00（或待办倒计时时长）
+            DateTime baseDate = item.DueDate?.Date ?? DateTime.Today;
+            var dlg = new EventEditDialog(baseDate);
+            dlg.Owner = this;
+            if (dlg.ShowDialog() == true && dlg.Result != null)
+            {
+                var ev = dlg.Result;
+                ev.LinkedTodoId = item.Id;
+                item.LinkedEventId = ev.Id;
+                // 存入事件
+                var events = _eventService.LoadEvents();
+                events.Add(ev);
+                _eventService.SaveEvents(events);
+                _todoService.SaveTodos(_items);
+                EnsureEventWindow().ReloadFromDisk();
+                EventWindow_EventsChanged(); // 立刻刷新主页预警条与未来几天速览
+                DiagnosticLogger.RecordStep("Timebox", $"待办「{item.Title}」排期到 {ev.EventDate:yyyy-MM-dd} {ev.StartTime:hh\\:mm}");
+            }
+        }
+
+        /// <summary>
+        /// 极速录入：直接创建一个事件（不弹编辑框），自动带默认提前 30 分钟提醒。
+        /// </summary>
+        public EventItem? AddEventQuick(string title, DateTime eventDate, TimeSpan startTime, TimeSpan endTime)
+        {
+            if (string.IsNullOrWhiteSpace(title)) return null;
+            var ev = new EventItem
+            {
+                Title = title.Trim(),
+                EventDate = eventDate.Date,
+                StartTime = startTime,
+                EndTime = endTime <= startTime ? startTime.Add(TimeSpan.FromHours(1)) : endTime,
+                RemindMinutes = 30
+            };
+            var events = _eventService.LoadEvents();
+            events.Add(ev);
+            _eventService.SaveEvents(events);
+            EnsureEventWindow().ReloadFromDisk();
+            EventWindow_EventsChanged(); // 立刻刷新主页预警条与未来几天速览
+            DiagnosticLogger.RecordStep("QuickCapture", $"事件「{ev.Title}」{ev.EventDate:yyyy-MM-dd} {ev.StartTime:hh\\:mm}");
+            return ev;
+        }
+
+        public TodoItem? AddTodoItem(string title, DateTime? dueDate = null,
+            string priority = "medium", string repeatRule = "none", bool reminderEnabled = false,
+            string timerMode = "none", long timerTargetSec = 0, Guid? linkedEventId = null,
+            int remindDays = 0, int remindHours = 0, int remindMinutes = 0)
+        {
+            if (string.IsNullOrWhiteSpace(title)) return null;
             var newItem = new TodoItem
             {
                 Title = title,
@@ -894,13 +1392,18 @@ namespace PinToDesk
                 Priority = priority ?? "medium",
                 RepeatRule = repeatRule ?? "none",
                 ReminderEnabled = reminderEnabled,
+                RemindDays = remindDays,
+                RemindHours = remindHours,
+                RemindMinutes = remindMinutes,
                 TimerMode = timerMode ?? "none",
-                TimerTargetSec = timerTargetSec
+                TimerTargetSec = timerTargetSec,
+                LinkedEventId = linkedEventId
             };
             _items.Add(newItem);
             SortCompletedToBottom(); // 按紧急程度→截止时间归位
             _todoService.SaveTodos(_items);
             TodoList.ScrollIntoView(newItem);
+            return newItem;
         }
 
         /// <summary>
@@ -950,6 +1453,9 @@ namespace PinToDesk
                         item.Priority = dlg.Priority;
                         item.RepeatRule = dlg.RepeatRule;
                         item.ReminderEnabled = dlg.ReminderEnabled;
+                        item.RemindDays = dlg.RemindDays;
+                        item.RemindHours = dlg.RemindHours;
+                        item.RemindMinutes = dlg.RemindMinutes;
                         // 计时模式/时长变化则重置计时状态
                         if (item.TimerMode != dlg.TimerMode || item.TimerTargetSec != dlg.TimerTargetSec)
                         {
@@ -1098,6 +1604,16 @@ namespace PinToDesk
 
         private void TodoList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
+            // 双击第二次按下：取消拖拽候选，让本次点击只走双击逻辑
+            if (e.ClickCount >= 2)
+            {
+                _dragItem = null;
+                _dragContainer = null;
+                _isDragging = false;
+                if (TodoList.IsMouseCaptured) TodoList.ReleaseMouseCapture();
+                return;
+            }
+
             if (IsClickOnInteractiveControl(e.OriginalSource as DependencyObject))
             {
                 _dragItem = null;
@@ -1133,8 +1649,8 @@ namespace PinToDesk
             _lastMousePos = currentPos;
             var deltaY = currentPos.Y - _dragStartPos.Y;
 
-            // 移动超过阈值才启动拖拽状态，保护正常单击与双击
-            if (!_isDragging && Math.Abs(deltaY) > 4)
+            // 移动超过阈值才启动拖拽状态，保护正常单击与双击（6px 容纳双击时的微抖动）
+            if (!_isDragging && Math.Abs(deltaY) > 6)
             {
                 _isDragging = true;
                 TodoList.CaptureMouse();
@@ -1304,6 +1820,29 @@ namespace PinToDesk
 
         private void TodoList_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
         {
+            // 双击优先：隧道阶段用 ClickCount 判定，绕开可能被拖拽吞掉的冒泡 MouseDoubleClick。
+            // 到达此处时鼠标已抬起，OpenDialog 安全；Handled=true 阻止后续渲染为单击拖拽。
+            if (e.ClickCount >= 2)
+            {
+                if (_isDragging)
+                {
+                    // 双击过程中被误判为拖拽：撤销拖拽状态与视觉，避免落位错位
+                    _isDragging = false;
+                    _dragItem = null;
+                    _dragContainer = null;
+                    _dragStartIndex = -1;
+                    _targetDropIndex = -1;
+                    _itemInitialBounds.Clear();
+                    StopAutoScrollTimer();
+                    TodoList.ReleaseMouseCapture();
+                    ResetAllDragVisuals();
+                }
+                DiagnosticLogger.RecordStep("Todo", $"隧道双击到达 ClickCount={e.ClickCount}");
+                e.Handled = true;
+                HandleTodoDoubleClick(e.OriginalSource as DependencyObject);
+                return;
+            }
+
             if (!_isDragging)
             {
                 _dragItem = null;
@@ -1391,12 +1930,84 @@ namespace PinToDesk
                     Height = savedHeight;
                     Left   = savedLeft;
                     Top    = savedTop;
+
+                    // 启动时统一向内让出安全边距，避免窗口紧贴屏幕边缘或半落在屏幕外，
+                    // 保证开机/重启后第一眼就是完整待办列表。
+                    try
+                    {
+                        var area = SystemParameters.WorkArea;
+                        const double startupEdgeMargin = 28;
+                        if (Left <= area.Left + startupEdgeMargin)
+                            Left = area.Left + startupEdgeMargin;
+                        else if (Left + Width >= area.Right - startupEdgeMargin)
+                            Left = area.Right - Width - startupEdgeMargin;
+                    }
+                    catch { }
+
+                    // 高 DPI / 多屏 / 分辨率变化后，旧坐标可能让窗口大半落在屏幕外；
+                    // 自动夹回重叠面积最大的显示器工作区，保证每次打开都完整可见。
+                    ClampWindowIntoWorkArea();
+
                     return;
                 }
             }
 
             // 首次启动或保存的坐标已在屏幕外（如外接显示器断开），恢复默认右上角
             ResetToDefaultPosition(false);
+        }
+
+        /// <summary>
+        /// 将窗口完整夹回重叠面积最大的显示器工作区，避免高 DPI / 分辨率变化后
+        /// 旧坐标导致窗口大半落在屏幕外，用户打开后看不到待办内容。
+        /// </summary>
+        private void ClampWindowIntoWorkArea()
+        {
+            try
+            {
+                double w = ActualWidth > 0 ? ActualWidth : Width;
+                double h = ActualHeight > 0 ? ActualHeight : Height;
+                if (w <= 0 || h <= 0) return;
+
+                var current = new Rect(Left, Top, w, h);
+                Rect? best = null;
+                double bestOverlap = -1;
+
+                foreach (var scr in System.Windows.Forms.Screen.AllScreens)
+                {
+                    double scale = NativeMethods.GetScaleForPoint(scr.Bounds.Left + 1, scr.Bounds.Top + 1);
+                    var logical = new Rect(
+                        scr.Bounds.Left / scale,
+                        scr.Bounds.Top / scale,
+                        scr.Bounds.Width / scale,
+                        scr.Bounds.Height / scale);
+
+                    var inter = current;
+                    inter.Intersect(logical);
+                    double overlap = inter.IsEmpty ? 0 : inter.Width * inter.Height;
+                    if (overlap > bestOverlap)
+                    {
+                        bestOverlap = overlap;
+                        best = logical;
+                    }
+                }
+
+                if (best == null) return;
+                var area = best.Value;
+                const double margin = 16;
+
+                double minLeft = area.Left + margin;
+                double maxLeft = area.Right - w - margin;
+                double minTop = area.Top + margin;
+                double maxTop = area.Bottom - h - margin;
+
+                Left = maxLeft >= minLeft
+                    ? Math.Min(Math.Max(Left, minLeft), maxLeft)
+                    : minLeft;
+                Top = maxTop >= minTop
+                    ? Math.Min(Math.Max(Top, minTop), maxTop)
+                    : minTop;
+            }
+            catch { }
         }
 
         private bool IsWindowBoundsVisible(double left, double top, double width, double height)
@@ -1477,10 +2088,69 @@ namespace PinToDesk
         }
 
         /// <summary>
+        /// 热重载：外部同步工具（OneDrive/坚果云）更新 jsonl 后，重新读取磁盘数据并刷新界面。
+        /// 仅当磁盘内容与内存确实不同才替换，且保留正在计时的条目的运行时状态，避免打断心流。
+        /// 由 App 的 DataWatchService 触发。
+        /// </summary>
+        public void ReloadFromDiskIfChanged()
+        {
+            try
+            {
+                // 1) 待办：以磁盘为准重建，但保留正在计时条目的运行态
+                var diskTodos = _todoService.LoadTodos();
+                var runningStates = _items.Where(i => i.TimerRunning)
+                    .ToDictionary(i => i.Id, i => new { i.TimerStart, i.TimerAccumulatedSec });
+
+                bool todosChanged = diskTodos.Count != _items.Count
+                    || diskTodos.Any(d =>
+                    {
+                        var mem = _items.FirstOrDefault(i => i.Id == d.Id);
+                        return mem == null || mem.Title != d.Title || mem.IsCompleted != d.IsCompleted
+                               || mem.DueDate != d.DueDate || mem.Priority != d.Priority
+                               || mem.Order != d.Order || mem.CompletedAt != d.CompletedAt
+                               || mem.TimerMode != d.TimerMode || mem.TimerTargetSec != d.TimerTargetSec
+                               || mem.ReminderEnabled != d.ReminderEnabled
+                               || mem.RemindDays != d.RemindDays || mem.RemindHours != d.RemindHours
+                               || mem.RemindMinutes != d.RemindMinutes
+                               || mem.SubTasks.Count != d.SubTasks.Count
+                               || mem.LinkedEventId != d.LinkedEventId;
+                    });
+
+                if (todosChanged)
+                {
+                    foreach (var d in diskTodos)
+                    {
+                        if (runningStates.TryGetValue(d.Id, out var st) && d.HasTimer)
+                        {
+                            d.TimerRunning = true;
+                            d.TimerStart = st.TimerStart;
+                            d.TimerAccumulatedSec = st.TimerAccumulatedSec;
+                        }
+                    }
+                    _items.Clear();
+                    foreach (var d in diskTodos) _items.Add(d);
+                    SortCompletedToBottom();
+                    UpdateEmptyPlaceholder();
+                    DiagnosticLogger.RecordStep("Watch", $"热重载待办 {_items.Count} 条");
+                }
+
+                // 2) 事件：通知事件窗口刷新（若打开），并同步主页速览条
+                if (_eventWindow != null && _eventWindow.IsLoaded)
+                    _eventWindow.ReloadFromDisk();
+                RefreshUpcomingEvents();
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLogger.RecordStep("Watch", $"热重载失败: {ex.Message}");
+            }
+        }
+
+        /// <summary>
         /// 确保待办与回收站数据立即刷盘并释放存储资源
         /// </summary>
         public void FlushAndDispose()
         {
+            try { _miniCapsule?.CloseSilently(); } catch { }
             try { _eventWindow?.FlushAndClose(); } catch { }
             _todoService.Dispose();
             _recycleBinService.Dispose();

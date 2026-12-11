@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Windows;
@@ -19,6 +20,9 @@ namespace PinToDesk
         public string Priority { get; private set; } = "medium";
         public string RepeatRule { get; private set; } = "none";
         public bool ReminderEnabled { get; private set; } = false;
+        public int RemindDays { get; private set; } = 0;
+        public int RemindHours { get; private set; } = 0;
+        public int RemindMinutes { get; private set; } = 0;
         // 计时器
         public string TimerMode { get; private set; } = "none";
         public long TimerTargetSec { get; private set; } = 0;
@@ -50,12 +54,23 @@ namespace PinToDesk
         public EditDialog(string title, TodoItem item) : this(title, item.Title)
         {
             DueDatePicker.SelectedDate = item.DueDate;
+            // 截止时间：沿用原有精确时刻；旧数据只有日期（0 点）时按当天 23:59 处理，避免打开后变成凌晨截止
+            DueTimeBox.Text = item.DueDate.HasValue && item.DueDate.Value.TimeOfDay != TimeSpan.Zero
+                ? item.DueDate.Value.ToString(@"HH\:mm")
+                : "23:59";
             Priority = string.IsNullOrEmpty(item.Priority) ? "medium" : item.Priority;
             RepeatRule = string.IsNullOrEmpty(item.RepeatRule) ? "none" : item.RepeatRule;
             ReminderEnabled = item.ReminderEnabled;
+            RemindDays = Math.Max(0, item.RemindDays);
+            RemindHours = Math.Max(0, item.RemindHours);
+            RemindMinutes = Math.Max(0, item.RemindMinutes);
             SelectComboByTag(PriorityCombo, Priority);
             SelectComboByTag(RepeatCombo, RepeatRule);
             ReminderCheck.IsChecked = ReminderEnabled;
+            RemindDaysBox.Text = RemindDays.ToString();
+            RemindHoursBox.Text = RemindHours.ToString();
+            RemindMinutesBox.Text = RemindMinutes.ToString();
+            UpdateRemindLeadVisibility();
             // 计时器设置
             TimerMode = string.IsNullOrEmpty(item.TimerMode) ? "none" : item.TimerMode;
             TimerTargetSec = item.TimerTargetSec;
@@ -72,6 +87,20 @@ namespace PinToDesk
         private void TimerModeCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
         {
             UpdateTimerDurationVisibility();
+        }
+
+        /// <summary>勾选「到期提醒」后才展开提前量输入行</summary>
+        private void ReminderCheck_Changed(object sender, RoutedEventArgs e)
+        {
+            UpdateRemindLeadVisibility();
+        }
+
+        private void UpdateRemindLeadVisibility()
+        {
+            if (RemindLeadRow == null || ReminderCheck == null) return;
+            RemindLeadRow.Visibility = (ReminderCheck.IsChecked ?? false)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
         }
 
         private void UpdateTimerDurationVisibility()
@@ -92,6 +121,78 @@ namespace PinToDesk
             if (s < 0) s = 0;
             long sec = (long)h * 3600 + (long)m * 60 + s;
             return sec > 0 ? sec : 25 * 60; // 默认 25 分钟
+        }
+
+        // ══════════════════════════════════════════════
+        // 截止时间的智能识别（与事件编辑框保持同一套输入习惯）
+        // 09:00 / 9:30 / 9点30 / 17时 / 930 / 9 均可
+        // ══════════════════════════════════════════════
+        private static bool TryParseDueTime(string? text, out TimeSpan result)
+        {
+            result = default;
+            string s = (text ?? "").Trim();
+            if (s.Length == 0) return false;
+
+            // 1) 标准 时:分
+            if (TimeSpan.TryParseExact(s, new[] { @"hh\:mm", @"h\:mm", @"hh:mm", @"h:mm" },
+                    CultureInfo.InvariantCulture, out var t) && t < TimeSpan.FromDays(1))
+            {
+                result = t;
+                return true;
+            }
+
+            // 2) 中文写法：9点 / 9点30 / 17时
+            var cn = Regex.Match(s, @"^(\d{1,2})\s*[点时:：]\s*(\d{1,2})?\s*分?$");
+            if (cn.Success)
+            {
+                int h = int.Parse(cn.Groups[1].Value);
+                int m = cn.Groups[2].Success ? int.Parse(cn.Groups[2].Value) : 0;
+                if (h >= 0 && h <= 23 && m >= 0 && m <= 59)
+                {
+                    result = new TimeSpan(h, m, 0);
+                    return true;
+                }
+            }
+
+            // 3) 纯数字：1~2 位按小时，3~4 位按 HHmm
+            var digits = Regex.Match(s, @"^(\d{1,4})$");
+            if (digits.Success)
+            {
+                string d = digits.Groups[1].Value;
+                int h = d.Length <= 2 ? int.Parse(d) : int.Parse(d.Substring(0, d.Length - 2));
+                int m = d.Length <= 2 ? 0 : int.Parse(d.Substring(d.Length - 2));
+                if (h >= 0 && h <= 23 && m >= 0 && m <= 59)
+                {
+                    result = new TimeSpan(h, m, 0);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>失焦时把 "9"/"930" 规范化成 "09:00"/"09:30"，让用户直观看到识别结果</summary>
+        private void DueTimeBox_LostFocus(object sender, RoutedEventArgs e)
+        {
+            if (sender is System.Windows.Controls.TextBox box && TryParseDueTime(box.Text, out var t))
+                box.Text = t.ToString(@"hh\:mm");
+        }
+
+        private void DueTimeBox_PreviewKeyDown(object sender, WinKey e)
+        {
+            if (e.Key == WinInput.Key.Enter)
+            {
+                CommitAndClose();
+                e.Handled = true;
+            }
+        }
+
+        /// <summary>把日期与时间合并成精确的截止时刻；时间无效时按 23:59</summary>
+        private DateTime? CombineDueDate()
+        {
+            if (DueDatePicker.SelectedDate == null) return null;
+            DateTime date = DueDatePicker.SelectedDate.Value.Date;
+            TimeSpan time = TryParseDueTime(DueTimeBox.Text, out var t) ? t : new TimeSpan(23, 59, 0);
+            return date.Add(time);
         }
 
         // 时长框只允许输入数字，避免白色无效字符与异常解析
@@ -205,10 +306,23 @@ namespace PinToDesk
             _isFinished = true;
 
             ResultText = InputBox.Text.Trim();
-            DueDate = DueDatePicker.SelectedDate;
+            DueDate = CombineDueDate();
             Priority = (PriorityCombo.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag?.ToString() ?? "medium";
             RepeatRule = (RepeatCombo.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag?.ToString() ?? "none";
             ReminderEnabled = ReminderCheck.IsChecked ?? false;
+            if (ReminderEnabled)
+            {
+                if (!int.TryParse(RemindDaysBox.Text.Trim(), out int rd) || rd < 0) rd = 0;
+                if (!int.TryParse(RemindHoursBox.Text.Trim(), out int rh) || rh < 0) rh = 0;
+                if (!int.TryParse(RemindMinutesBox.Text.Trim(), out int rm) || rm < 0) rm = 0;
+                RemindDays = rd;
+                RemindHours = rh;
+                RemindMinutes = rm;
+            }
+            else
+            {
+                RemindDays = RemindHours = RemindMinutes = 0;
+            }
             TimerMode = (TimerModeCombo.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag?.ToString() ?? "none";
             TimerTargetSec = TimerMode == "countdown" ? ParseTimerDuration() : 0;
             try

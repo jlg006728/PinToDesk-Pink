@@ -251,6 +251,16 @@ namespace PinToDesk.Common
 
         private void ShutdownApp()
         {
+            // 用户主动退出：写标记，守护进程据此不再自动拉起（Ctrl+D 仍可随时重新打开）
+            try
+            {
+                AppPaths.EnsureDirectories();
+                System.IO.File.WriteAllText(
+                    PinToDesk.Services.GuardService.UserQuitFlag,
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+            }
+            catch { }
+
             // 先置位全局退出标志，使 WPF Shutdown 关闭主窗口时直接放行，避免触发 OnClosing 拦截为 Hide
             App.IsExiting = true;
             _icon.Visible = false;

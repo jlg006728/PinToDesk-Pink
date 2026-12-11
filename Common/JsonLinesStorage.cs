@@ -145,8 +145,24 @@ namespace PinToDesk.Common
                     // 1. 写入同目录下的 .tmp 临时文件
                     File.WriteAllText(_tmpFilePath, sb.ToString(), Encoding.UTF8);
 
-                    // 2. 原子替换覆盖主文件
-                    File.Move(_tmpFilePath, _filePath, overwrite: true);
+                    // 2. 原子替换覆盖主文件：优先 File.Replace（同分区原子，保留原文件 ACL），
+                    //    目标不存在或跨卷等操作不受支持时回退到 File.Move(overwrite)
+                    try
+                    {
+                        if (File.Exists(_filePath))
+                            File.Replace(_tmpFilePath, _filePath, _filePath + ".bak");
+                        else
+                            File.Move(_tmpFilePath, _filePath, overwrite: true);
+                    }
+                    catch (PlatformNotSupportedException)
+                    {
+                        File.Move(_tmpFilePath, _filePath, overwrite: true);
+                    }
+                    catch (IOException)
+                    {
+                        // 例如目标被占用：退化为 Move 再试一次
+                        File.Move(_tmpFilePath, _filePath, overwrite: true);
+                    }
                 }
                 catch (Exception ex)
                 {

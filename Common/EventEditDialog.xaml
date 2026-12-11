@@ -1,7 +1,7 @@
 <Window x:Class="PinToDesk.Common.EventEditDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="编辑事件" Width="340" Height="430"
+        Title="编辑事件" Width="340" Height="468"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         Topmost="True" ShowInTaskbar="False" ShowActivated="True"
         WindowStartupLocation="CenterOwner" ResizeMode="NoResize">
@@ -109,6 +109,20 @@
                                 Foreground="{DynamicResource ThemeTextPrimaryBrush}"
                                 Background="{DynamicResource ThemeInputBackgroundBrush}"
                                 BorderBrush="{DynamicResource ThemeInputBorderBrush}" BorderThickness="1"/>
+
+                    <!-- 重复规则 -->
+                    <TextBlock Text="重复" FontSize="11" Margin="0,0,0,4"
+                               Foreground="{DynamicResource ThemeTextSecondaryBrush}"/>
+                    <ComboBox x:Name="RepeatCombo" Height="30" FontSize="12.5" Margin="0,0,0,10"
+                              Foreground="{DynamicResource ThemeTextPrimaryBrush}"
+                              Background="{DynamicResource ThemeInputBackgroundBrush}"
+                              BorderBrush="{DynamicResource ThemeInputBorderBrush}">
+                        <ComboBoxItem Tag="none" Content="不重复" IsSelected="True"/>
+                        <ComboBoxItem Tag="weekly" Content="🔁 每周"/>
+                        <ComboBoxItem Tag="monthly" Content="🔁 每月"/>
+                        <ComboBoxItem Tag="yearly" Content="🔁 每年（公历）"/>
+                        <ComboBoxItem Tag="lunar" Content="🏮 每年（农历）"/>
+                    </ComboBox>
 
                     <!-- 开始 / 停止时间 -->
                     <Grid Margin="0,0,0,10">

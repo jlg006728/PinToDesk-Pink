@@ -68,6 +68,10 @@ namespace PinToDesk.Common
                 SelectComboByStringTag(CmbThemeMode, s.ThemeMode ?? "System", 0); // 默认跟随系统
                 SelectComboByTag(CmbOpacity, s.WindowOpacity, 5); // 默认 100%
                 ChkAutoStart.IsChecked = AutoStartHelper.IsAutoStartEnabled();
+
+                // 3. 微信提醒推送
+                ChkWechatPushEnabled.IsChecked = s.WechatPushEnabled;
+                TxtWechatPushKey.Text = s.WechatPushKey ?? "";
             }
             finally
             {
@@ -264,6 +268,10 @@ namespace PinToDesk.Common
                 settings.WindowOpacity = opVal;
             }
 
+            // 3. 微信提醒推送
+            settings.WechatPushEnabled  = ChkWechatPushEnabled.IsChecked ?? false;
+            settings.WechatPushKey      = TxtWechatPushKey.Text.Trim();
+
             AutoStartHelper.SetAutoStart(ChkAutoStart.IsChecked ?? false);
 
             _settingsManager.SaveSettings(settings);
@@ -290,6 +298,8 @@ namespace PinToDesk.Common
             settings.RecycleBinRetentionDays    = 60;
             settings.ThemeMode                  = "Pink";
             settings.WindowOpacity              = 100;
+            settings.WechatPushEnabled          = false;
+            settings.WechatPushKey              = "";
             settings.TodoWindowLeft             = null;
             settings.TodoWindowTop              = null;
             settings.TodoWindowWidth            = null;
@@ -301,6 +311,50 @@ namespace PinToDesk.Common
             LoadFromSettings();
             HotkeysChanged?.Invoke();
             ResetTodoBoundsRequested?.Invoke();
+        }
+
+        // ══════════════════════════════════════════════
+        // 微信推送：用界面当前输入直接测试，不要求先保存
+        // ══════════════════════════════════════════════
+        private async void BtnTestWechatPush_Click(object sender, RoutedEventArgs e)
+        {
+            string key = TxtWechatPushKey.Text.Trim();
+            if (string.IsNullOrEmpty(key))
+            {
+                System.Windows.MessageBox.Show(this, "请先填入 Server酱 SendKey。", "提示",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            var testSettings = new AppSettings
+            {
+                WechatPushEnabled  = true,
+                WechatPushKey      = key
+            };
+
+            var btn = BtnTestWechatPush;
+            btn.IsEnabled = false;
+            btn.Content = "发送中...";
+            try
+            {
+                var result = await PinToDesk.Services.WechatPushService.SendAsync(
+                    testSettings,
+                    "🌸 PinToDesk 测试提醒",
+                    "这是一条来自 PinToDesk 的微信推送测试消息，收到即表示配置成功。");
+
+                System.Windows.MessageBox.Show(this,
+                    result.Ok
+                        ? "测试消息已发送，请查看微信是否收到。"
+                        : "发送失败：" + result.Message,
+                    result.Ok ? "测试成功" : "测试失败",
+                    MessageBoxButton.OK,
+                    result.Ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            }
+            finally
+            {
+                btn.IsEnabled = true;
+                btn.Content = "测 试";
+            }
         }
 
         private void BtnResetTodoBounds_Click(object sender, RoutedEventArgs e)

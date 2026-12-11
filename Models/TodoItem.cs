@@ -14,6 +14,9 @@ namespace PinToDesk.Models
         private string _priority = "medium";
         private string _repeatRule = "none";
         private bool _reminderEnabled = false;
+        private int _remindDays = 0;      // 提前提醒：天
+        private int _remindHours = 0;     // 提前提醒：小时
+        private int _remindMinutes = 0;   // 提前提醒：分钟
         private DateTime? _completedAt = null;
         // ── 计时器（正计时 / 倒计时）──────────────────────
         private string _timerMode = "none";       // none / countup / countdown
@@ -21,8 +24,61 @@ namespace PinToDesk.Models
         private long _timerAccumulatedSec = 0;    // 累计秒数（暂停时保存）
         private long _timerTargetSec = 0;         // 倒计时目标时长（秒）
         private bool _timerRunning = false;       // 是否正在计时
+        private System.Collections.ObjectModel.ObservableCollection<SubTask> _subTasks = new();
+        private Guid? _linkedEventId = null;      // 关联的事件（Timeboxing 排期 / 事件转待办）
+
+        public TodoItem()
+        {
+            _subTasks.CollectionChanged += (s, e) =>
+            {
+                OnPropertyChanged(nameof(SubTaskProgressText));
+                OnPropertyChanged(nameof(HasSubTasks));
+                if (e.NewItems != null)
+                    foreach (SubTask st in e.NewItems)
+                        st.PropertyChanged += (ss, ee) => OnPropertyChanged(nameof(SubTaskProgressText));
+            };
+            foreach (var st in _subTasks)
+                st.PropertyChanged += (ss, ee) => OnPropertyChanged(nameof(SubTaskProgressText));
+        }
 
         public Guid Id { get; set; } = Guid.NewGuid();
+
+        /// <summary>子任务检查项（轻量级折叠显示）</summary>
+        public System.Collections.ObjectModel.ObservableCollection<SubTask> SubTasks
+        {
+            get => _subTasks;
+            set
+            {
+                _subTasks = value ?? new System.Collections.ObjectModel.ObservableCollection<SubTask>();
+                OnPropertyChanged(nameof(SubTasks));
+                OnPropertyChanged(nameof(SubTaskProgressText));
+                OnPropertyChanged(nameof(HasSubTasks));
+            }
+        }
+
+        /// <summary>关联事件 Id（待办↔日历双向关联）</summary>
+        public Guid? LinkedEventId
+        {
+            get => _linkedEventId;
+            set { _linkedEventId = value; OnPropertyChanged(nameof(LinkedEventId)); }
+        }
+
+        [JsonIgnore] public bool HasSubTasks => _subTasks.Count > 0;
+
+        private bool _subTasksExpanded;
+        /// <summary>子任务列表是否展开（仅 UI 状态，不持久化）</summary>
+        [JsonIgnore]
+        public bool SubTasksExpanded
+        {
+            get => _subTasksExpanded;
+            set { if (_subTasksExpanded != value) { _subTasksExpanded = value; OnPropertyChanged(nameof(SubTasksExpanded)); } }
+        }
+
+        /// <summary>子任务完成进度文本，如 "2/3"</summary>
+        [JsonIgnore]
+        public string SubTaskProgressText => _subTasks.Count == 0
+            ? string.Empty
+            : $"{_subTasks.Count(s => s.IsCompleted)}/{_subTasks.Count}";
 
         public string Title
         {
@@ -145,6 +201,74 @@ namespace PinToDesk.Models
                 }
             }
         }
+
+        /// <summary>提前提醒：天（与日历事件一致的提前量语义）</summary>
+        public int RemindDays
+        {
+            get => _remindDays;
+            set
+            {
+                if (_remindDays != value)
+                {
+                    _remindDays = Math.Max(0, value);
+                    OnPropertyChanged(nameof(RemindDays));
+                    OnPropertyChanged(nameof(RemindText));
+                }
+            }
+        }
+
+        /// <summary>提前提醒：小时</summary>
+        public int RemindHours
+        {
+            get => _remindHours;
+            set
+            {
+                if (_remindHours != value)
+                {
+                    _remindHours = Math.Max(0, value);
+                    OnPropertyChanged(nameof(RemindHours));
+                    OnPropertyChanged(nameof(RemindText));
+                }
+            }
+        }
+
+        /// <summary>提前提醒：分钟</summary>
+        public int RemindMinutes
+        {
+            get => _remindMinutes;
+            set
+            {
+                if (_remindMinutes != value)
+                {
+                    _remindMinutes = Math.Max(0, value);
+                    OnPropertyChanged(nameof(RemindMinutes));
+                    OnPropertyChanged(nameof(RemindText));
+                }
+            }
+        }
+
+        /// <summary>提前提醒文本，如 "提前 1天 30分"；全 0 表示到期时提醒</summary>
+        [JsonIgnore]
+        public string RemindText
+        {
+            get
+            {
+                var parts = new System.Collections.Generic.List<string>();
+                if (_remindDays > 0) parts.Add($"{_remindDays}天");
+                if (_remindHours > 0) parts.Add($"{_remindHours}小时");
+                if (_remindMinutes > 0) parts.Add($"{_remindMinutes}分");
+                return parts.Count == 0 ? "到期时" : "提前 " + string.Join(" ", parts);
+            }
+        }
+
+        /// <summary>提醒触发的绝对时刻（截止时刻 - 提前量）；无截止日期返回 null</summary>
+        [JsonIgnore]
+        public DateTime? RemindAt => DueDate.HasValue
+            ? DueDate.Value
+                .AddDays(-_remindDays)
+                .AddHours(-_remindHours)
+                .AddMinutes(-_remindMinutes)
+            : (DateTime?)null;
 
         // ── 计时器属性（正计时 / 倒计时）────────────────────
 
@@ -291,10 +415,11 @@ namespace PinToDesk.Models
                 if (!DueDate.HasValue) return string.Empty;
                 if (IsCompleted) return "✓ 已完成";
                 int days = (DueDate.Value.Date - DateTime.Today).Days;
-                if (days < 0) return $"⚠ 逾期 {-days} 天";
-                if (days == 0) return "⏰ 今天到期";
-                if (days == 1) return "⏰ 明天到期";
-                return $"🌸 还剩 {days} 天";
+                string time = DueDate.Value.ToString(@"HH\:mm");
+                if (days < 0) return $"⚠ 逾期 {-days} 天 · {time}";
+                if (days == 0) return $"⏰ 今天到期 {time}";
+                if (days == 1) return $"⏰ 明天到期 {time}";
+                return $"🌸 还剩 {days} 天 · {DueDate.Value:MM/dd HH:mm}";
             }
         }
 

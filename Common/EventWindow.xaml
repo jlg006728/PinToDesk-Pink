@@ -247,6 +247,8 @@
                                                            VerticalAlignment="Center" Foreground="#D6336C"/>
                                             </StackPanel>
                                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                                <Button Content="💖" Style="{StaticResource EvtWinTitleBtn}" Width="24" Height="24"
+                                                        Tag="{Binding Id}" Click="ConvertEventToTodo_Click" ToolTip="转为今日重要待办"/>
                                                 <Button Content="✎" Style="{StaticResource EvtWinTitleBtn}" Width="24" Height="24"
                                                         Tag="{Binding Id}" Click="EditEventBtn_Click" ToolTip="编辑"/>
                                                 <Button Content="✕" Style="{StaticResource EvtWinTitleBtn}" Width="24" Height="24"

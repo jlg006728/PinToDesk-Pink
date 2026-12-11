@@ -194,6 +194,28 @@ namespace PinToDesk.Common
             return new[] { result0, result1 };
         }
 
+        /// <summary>
+        /// 农历 anniversary（月/日）在指定公历年份中对应的公历日期。
+        /// 用于"每年农历生日/纪念日"重复事件。若该农历年有闰月且目标日落在闰月，取闰月对应日。
+        /// </summary>
+        public static DateTime LunarAnniversaryToSolar(int lunarMonth, int lunarDay, int solarYear)
+        {
+            if (solarYear < 1900 || solarYear > 2100) solarYear = DateTime.Today.Year;
+            try
+            {
+                DateTime start = new DateTime(solarYear, 1, 1);
+                DateTime end = new DateTime(solarYear, 12, 31);
+                for (DateTime d = start; d <= end; d = d.AddDays(1))
+                {
+                    var (_, m, day, _) = ToLunar(d);
+                    if (m == lunarMonth && day == lunarDay) return d;
+                }
+            }
+            catch { }
+            // 找不到则退化为原始公历日期同月日
+            return new DateTime(solarYear, Math.Max(1, Math.Min(12, lunarMonth)), Math.Max(1, Math.Min(28, lunarDay)));
+        }
+
         /// <summary>生肖</summary>
         public static string GetZodiac(int lunarYear)
         {

@@ -24,13 +24,19 @@
     <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>false</SelfContained>
-    <DebugType>embedded</DebugType>
+    <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
     <Optimize>true</Optimize>
+
   </PropertyGroup>
 
   <ItemGroup>
     <EmbeddedResource Include="PTD.ico" />
+  </ItemGroup>
+
+  <!-- 内存优化：绝对 GC 堆上限 64MB，强制更早回收，压低常驻私有工作集 -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimit" Value="0x4000000" />
   </ItemGroup>
 
   <ItemGroup>

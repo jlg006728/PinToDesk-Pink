@@ -162,6 +162,32 @@ namespace PinToDesk.Common
 
         public static readonly int WM_TASKBARCREATED = RegisterWindowMessage("TaskbarCreated");
 
+        // ── 守护进程：系统级全局热键与跨进程唤出 ───────────────────────
+        public const int WM_HOTKEY = 0x0312;
+        public const uint MOD_CONTROL = 0x0002;
+        public const uint VK_KEY_D = 0x44;
+        public static readonly IntPtr HWND_BROADCAST = new(0xffff);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool IsIconic(IntPtr hWnd);
+
         /// <summary>
         /// 穿透 Windows 权限限制强制将指定窗口切换为前台焦点窗口
         /// </summary>
@@ -211,7 +237,7 @@ namespace PinToDesk.Common
         private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern IntPtr FindWindow(string lpClassName, string? lpWindowName);
+        public static extern IntPtr FindWindow(string? lpClassName, string? lpWindowName);
 
         [DllImport("user32.dll")]
         private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
@@ -225,7 +251,7 @@ namespace PinToDesk.Common
         /// 1. 多屏幕交界边允许跨越显示与停留；
         /// 2. 无相邻屏幕的上边缘不允许把顶部标题栏拖出屏幕顶边（且受错位多屏列顶边约束）；
         /// 3. 无相邻屏幕的下边缘留在屏幕内的高度不小于 2/5；
-        /// 4. 无相邻屏幕的左右边缘留在屏幕内的宽度不小于 1/5。
+        /// 4. 无相邻屏幕的左右边缘保持窗口完整可见，不再允许大半拖出屏幕。
         /// </summary>
         public static void DragMoveWithBounds(System.Windows.Window window)
         {
@@ -283,10 +309,9 @@ namespace PinToDesk.Common
                 }
             }
 
-            // 左右外边缘：最少保留 1/5 宽度
-            int minKeepW = Math.Max(1, width / 5);
-            int minLeft  = minAreaLeft - (width - minKeepW);
-            int maxLeft  = maxAreaRight - minKeepW;
+            // 左右外边缘：完整保留窗口在屏幕内。贴边收起已移除，不再需要把窗口大半拖出屏幕来触发收起。
+            int minLeft  = minAreaLeft;
+            int maxLeft  = maxAreaRight - width;
 
             int newLeft = minLeft <= maxLeft ? Math.Clamp(rect.Left, minLeft, maxLeft) : minLeft;
 

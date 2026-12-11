@@ -26,18 +26,57 @@ namespace PinToDesk.Services
 
         // 本地"已处理"标记文件（绿色便携，放程序 Data 目录）
         private static readonly string HandledPath = Path.Combine(AppPaths.AppData, "agent_notices_handled.txt");
+        public static string HandledFilePath => HandledPath;
+
+        /// <summary>撤销/重做恢复标记文件后，重新载入内存中的已处理集合</summary>
+        public void ReloadHandled()
+        {
+            lock (_lock)
+            {
+                _handled.Clear();
+                LoadHandled();
+            }
+        }
 
         private readonly HashSet<long> _handled = new();
         private readonly object _lock = new();
         private int _lastLoggedCount = -1;
+        private readonly AgentWebhookService? _webhook;
 
-        public AgentNoticeService()
+        public AgentNoticeService(AgentWebhookService? webhook = null)
         {
+            _webhook = webhook;
             LoadHandled();
             CleanupStaleTempDirs();
             // 构造即读一次，便于诊断日志确认服务链路可用（与窗口显示时序解耦）
             var probe = ReadNotices();
             DiagnosticLogger.RecordStep("AgentNotice", $"服务初始化完成，探测到 {probe.Count} 条未处理通知");
+        }
+
+        /// <summary>
+        /// 轻量指纹：取通知库主文件 + WAL 文件的大小与写入时间，用于轮询时判断"数据库有没有变化"。
+        /// 关键：Windows 通知库是 SQLite WAL 模式，新 toast 通常先写入 -wal，主库 size/mtime
+        /// 可能长时间不变。若指纹只看主库，新通知到达时会被误判为"无变化"而跳过刷新，
+        /// 导致通知栏既不显示也不自动弹出（Codex 完成通知丢失的根因）。
+        /// 无变化时调用方可直接跳过昂贵的复制 + SQLite 解析（每 5 秒一次的重活）。
+        /// </summary>
+        public string GetDbFingerprint()
+        {
+            try
+            {
+                var sb = new StringBuilder();
+                foreach (var suffix in new[] { "", "-wal" })
+                {
+                    var fi = new FileInfo(WpnDb + suffix);
+                    if (!fi.Exists) { sb.Append("x|"); continue; }
+                    sb.Append(fi.Length.ToString(CultureInfo.InvariantCulture))
+                      .Append(':')
+                      .Append(fi.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture))
+                      .Append('|');
+                }
+                return sb.Length > 0 ? sb.ToString() : string.Empty;
+            }
+            catch { return string.Empty; }
         }
 
         /// <summary>
@@ -98,41 +137,68 @@ namespace PinToDesk.Services
             }
         }
 
+        /// <summary>
+        /// 批量把多条通知标记为"已处理"（一键清空用）。一次性写文件，避免逐条 append。
+        /// 返回本次实际新增的标记数量。
+        /// </summary>
+        public int MarkHandledBatch(IEnumerable<long> ids)
+        {
+            lock (_lock)
+            {
+                var newIds = ids.Where(id => !_handled.Contains(id)).Distinct().ToList();
+                if (newIds.Count == 0) return 0;
+                try
+                {
+                    AppPaths.EnsureDirectories();
+                    var sb = new StringBuilder();
+                    foreach (var id in newIds)
+                    {
+                        _handled.Add(id);
+                        sb.Append(id.ToString(CultureInfo.InvariantCulture)).Append('\n');
+                    }
+                    File.AppendAllText(HandledPath, sb.ToString(), Encoding.UTF8);
+                    return newIds.Count;
+                }
+                catch (Exception ex)
+                {
+                    DiagnosticLogger.RecordStep("AgentNotice", $"批量保存已处理标记失败: {ex.Message}");
+                    return 0;
+                }
+            }
+        }
+
         /// <summary>读取未处理的 Agent 通知，按完成时间升序（最早在前）</summary>
         public List<AgentNotice> ReadNotices()
         {
             var result = new List<AgentNotice>();
-            // 固定临时目录（每实例一个）：避免每次读取都新建目录导致历史残留堆积撑爆磁盘
-            string tmpDir = Path.Combine(Path.GetTempPath(), "ptd_wpn_" + Environment.ProcessId.ToString());
+            // 每次读取用唯一临时目录：绝不能复用固定目录。
+            // 根因：SQLite 只读打开副本后，-shm/-wal 会被内存映射锁定，连接 Dispose 后仍短暂占用；
+            // 复用固定目录时，下一次复制前删除/覆盖旧 shm 会失败，导致 SQLite 拿着陈旧的 shm
+            // 打开数据库，看不到 WAL 里新提交的通知（Codex 完成通知"写进库却读不到"的根因）。
+            // 用唯一目录保证 shm/wal 每次都是当次最新副本；读完在 finally 里删除，避免残留堆积。
+            string tmpDir = Path.Combine(Path.GetTempPath(),
+                "ptd_wpn_" + Environment.ProcessId + "_" + Guid.NewGuid().ToString("N"));
             try
             {
                 if (!File.Exists(WpnDb)) return result;
 
-                // 复制数据库三件套到固定临时目录（原库被 WpnUserService 独占，直接读会锁）
+                // 复制数据库三件套到唯一临时目录（原库被 WpnUserService 独占，直接读会锁）
                 Directory.CreateDirectory(tmpDir);
                 foreach (var suffix in new[] { "", "-wal", "-shm" })
                 {
                     var src = WpnDb + suffix;
                     var dst = Path.Combine(tmpDir, "wpndatabase.db" + suffix);
-                    // 先清掉上次的旧副本：SQLite 关闭后 -shm/-wal 仍可能被内存映射，
-                    // 直接 File.Copy 覆盖会失败，必须先删除
-                    if (File.Exists(dst))
+                    if (!File.Exists(src)) continue;
+                    // 源文件可能正被内存映射（-shm 尤其常见），加简短重试；
+                    // 若 -shm/-wal 最终仍无法复制则容忍跳过（SQLite 可从主库+wal 恢复）
+                    bool copied = false;
+                    for (int retry = 0; retry < 3; retry++)
                     {
-                        try { File.Delete(dst); } catch { }
+                        try { File.Copy(src, dst, true); copied = true; break; }
+                        catch (IOException) { System.Threading.Thread.Sleep(120); }
                     }
-                    if (File.Exists(src))
-                    {
-                        // 源文件可能正被内存映射（-shm 尤其常见），加简短重试；
-                        // 若 -shm/-wal 最终仍无法复制则容忍跳过（SQLite 只读可从主库恢复）
-                        bool copied = false;
-                        for (int retry = 0; retry < 3; retry++)
-                        {
-                            try { File.Copy(src, dst, true); copied = true; break; }
-                            catch (IOException) { System.Threading.Thread.Sleep(120); }
-                        }
-                        if (!copied && suffix.Length > 0)
-                            try { if (File.Exists(dst)) File.Delete(dst); } catch { }
-                    }
+                    if (!copied)
+                        DiagnosticLogger.RecordStep("AgentNotice", $"副本复制失败（容忍跳过）: {suffix}");
                 }
 
                 var copyDb = Path.Combine(tmpDir, "wpndatabase.db");
@@ -226,7 +292,26 @@ namespace PinToDesk.Services
             }
             finally
             {
-                // 固定目录保留给下次复用；仅在构造时清理历史遗留目录
+                // 唯一临时目录用完即删，避免残留堆积。此时上面的 SqliteConnection 已在 using 内释放，
+                // 内存映射随之解除；个别文件偶发锁定则留给下次 CleanupStaleTempDirs 兜底清理。
+                try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); } catch { }
+            }
+
+            // 合并本地 Webhook 收到的结构化通知（状态分级/项目路径/耗时更完整）
+            if (_webhook != null)
+            {
+                try
+                {
+                    lock (_lock)
+                    {
+                        foreach (var w in _webhook.ReadPending(_handled))
+                            result.Add(w);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    DiagnosticLogger.RecordStep("AgentNotice", $"合并 Webhook 通知失败: {ex.Message}");
+                }
             }
 
             // 时间升序（最早完成的排最前），再按 Id 兜底稳定排序
@@ -336,7 +421,9 @@ namespace PinToDesk.Services
             foreach (var name in new[]
             {
                 "workbuddy", "codex", "claude", "cursor", "gemini", "copilot",
-                "cline", "roocode", "windsurf", "trae", "devin", "aider", "kimi", "qwen"
+                "cline", "roocode", "windsurf", "trae", "devin", "aider", "kimi", "qwen",
+                // 浏览器也算 Agent 来源：Google Chrome / Chromium / Edge 里的 AI Agent、扩展与网页任务通知
+                "chrome", "chromium", "google", "edge", "msedge", "browser"
             })
             {
                 if (s.Contains(name)) return true;
@@ -355,6 +442,10 @@ namespace PinToDesk.Services
             if (s.Contains("gemini")) return "Gemini";
             if (s.Contains("copilot")) return "Copilot";
             if (s.Contains("trae")) return "Trae";
+            if (s.Contains("chrome")) return "Chrome";
+            if (s.Contains("chromium")) return "Chromium";
+            if (s.Contains("edge")) return "Edge";
+            if (s.Contains("google")) return "Google";
             // 取 "!" 前的包名首段
             var head = appId.Split('!')[0];
             var seg = head.Split(new[] { '_', '.' }, StringSplitOptions.RemoveEmptyEntries);

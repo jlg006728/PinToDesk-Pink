@@ -36,6 +36,16 @@ namespace PinToDesk.Common
         public static readonly string Settings = Path.Combine(AppData, "settings.jsonl");
 
         /// <summary>
+        /// Webhook 接收的结构化通知存储 (agent_webhook.jsonl)
+        /// </summary>
+        public static readonly string AgentWebhook = Path.Combine(AppData, "agent_webhook.jsonl");
+
+        /// <summary>
+        /// 自动快照备份目录 (Data/backups/yyyy-MM-dd/)
+        /// </summary>
+        public static readonly string Backups = Path.Combine(AppData, "backups");
+
+        /// <summary>
         /// 全局异常崩溃日志路径 (crash.log)
         /// </summary>
         public static readonly string CrashLog = Path.Combine(AppData, "crash.log");
@@ -48,6 +58,13 @@ namespace PinToDesk.Common
             "PinToDesk");
 
         /// <summary>
+        /// 主程序"已就绪"握手文件：主程序 OnStartup 真正完成（窗口已显示）后才写，
+        /// 内容为 "PID\nUTC ticks"。守护进程据此判断主程序是否真的初始化完成，
+        /// 而不是仅凭单实例 Mutex 被占用就误以为主程序在跑（假活进程会让 Ctrl+D 失效）。
+        /// </summary>
+        public static readonly string MainReady = Path.Combine(AppData, "guard.main.ready");
+
+        /// <summary>
         /// 确保数据存放目录存在
         /// </summary>
         public static void EnsureDirectories()
@@ -55,6 +72,10 @@ namespace PinToDesk.Common
             if (!Directory.Exists(AppData))
             {
                 Directory.CreateDirectory(AppData);
+            }
+            if (!Directory.Exists(Backups))
+            {
+                Directory.CreateDirectory(Backups);
             }
         }
     }

@@ -49,13 +49,22 @@
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="80"/>
                             <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="60"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock Grid.Column="0" Text="📅 截止日期" FontSize="11"
                                    Foreground="{DynamicResource ThemeTextSecondaryBrush}"
                                    VerticalAlignment="Center"/>
                         <DatePicker x:Name="DueDatePicker" Grid.Column="1" FontSize="11"
-                                    SelectedDateFormat="Short"
+                                    SelectedDateFormat="Short" Margin="0,0,4,0"
                                     Foreground="{DynamicResource ThemeTextPrimaryBrush}"/>
+                        <TextBox x:Name="DueTimeBox" Grid.Column="2" Text="23:59" FontSize="11"
+                                 VerticalContentAlignment="Center" Padding="2,0"
+                                 ToolTip="时:分，如 09:30；也支持 9点30 / 930"
+                                 Foreground="{DynamicResource ThemeTextPrimaryBrush}"
+                                 Background="{DynamicResource ThemeInputBackgroundBrush}"
+                                 BorderBrush="{DynamicResource ThemeInputBorderBrush}" BorderThickness="1"
+                                 LostFocus="DueTimeBox_LostFocus"
+                                 PreviewKeyDown="DueTimeBox_PreviewKeyDown"/>
                     </Grid>
                     <Grid Margin="0,0,0,6">
                         <Grid.ColumnDefinitions>
@@ -130,7 +139,27 @@
                     </Grid>
                     <CheckBox x:Name="ReminderCheck" Content="⏰ 到期提醒"
                               Style="{StaticResource FluentCheckBox}" FontSize="11"
-                              Margin="80,0,0,0"/>
+                              Margin="80,0,0,0"
+                              Checked="ReminderCheck_Changed" Unchecked="ReminderCheck_Changed"/>
+                    <!-- 提前提醒量：勾选到期提醒后显示，与日历事件一致的天/时/分 -->
+                    <Grid x:Name="RemindLeadRow" Margin="80,4,0,0" Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="提前" FontSize="10" VerticalAlignment="Center" Margin="0,0,4,0"
+                                       Foreground="{DynamicResource ThemeTextSecondaryBrush}"/>
+                            <TextBox x:Name="RemindDaysBox" Text="0" Style="{StaticResource TimerNumBox}" Width="34" Margin="0,0,2,0"
+                                     PreviewTextInput="TimerNumBox_PreviewTextInput" DataObject.Pasting="TimerNumBox_Pasting"/>
+                            <TextBlock Text="天" FontSize="10" VerticalAlignment="Center" Margin="0,0,6,0"
+                                       Foreground="{DynamicResource ThemeTextSecondaryBrush}"/>
+                            <TextBox x:Name="RemindHoursBox" Text="0" Style="{StaticResource TimerNumBox}" Width="34" Margin="0,0,2,0"
+                                     PreviewTextInput="TimerNumBox_PreviewTextInput" DataObject.Pasting="TimerNumBox_Pasting"/>
+                            <TextBlock Text="时" FontSize="10" VerticalAlignment="Center" Margin="0,0,6,0"
+                                       Foreground="{DynamicResource ThemeTextSecondaryBrush}"/>
+                            <TextBox x:Name="RemindMinutesBox" Text="0" Style="{StaticResource TimerNumBox}" Width="34" Margin="0,0,2,0"
+                                     PreviewTextInput="TimerNumBox_PreviewTextInput" DataObject.Pasting="TimerNumBox_Pasting"/>
+                            <TextBlock Text="分提醒" FontSize="10" VerticalAlignment="Center"
+                                       Foreground="{DynamicResource ThemeTextSecondaryBrush}"/>
+                        </StackPanel>
+                    </Grid>
                 </StackPanel>
             </Border>
 

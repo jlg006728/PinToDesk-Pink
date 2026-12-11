@@ -14,6 +14,9 @@
         ResizeMode="CanResizeWithGrip">
 
     <Window.Resources>
+        <!-- 空字符串折叠为 Collapsed，用于可选的项目路径/耗时行 -->
+        <local:EmptyToCollapsedConverter x:Key="EmptyToCollapsedConverter"/>
+
         <!-- 圆角磨砂容器（粉黄少女风，跟随主题画刷） -->
         <Style x:Key="NoticeWindowBorder" TargetType="Border">
             <Setter Property="Background" Value="{DynamicResource ThemeWindowBackgroundBrush}"/>
@@ -53,6 +56,21 @@
         </Style>
 
         <!-- 单条通知容器 -->
+        <!-- 状态分级闪烁动画：等待确认/报错时玫瑰红呼吸闪烁，避免长时间跑任务漏看阻塞 -->
+        <Storyboard x:Key="AttentionPulse" RepeatBehavior="Forever" AutoReverse="True">
+            <ColorAnimationUsingKeyFrames Storyboard.TargetProperty="(Border.BorderBrush).(SolidColorBrush.Color)"
+                                          Duration="0:0:0.9">
+                <DiscreteColorKeyFrame KeyTime="0:0:0" Value="#FFE5397A"/>
+                <LinearColorKeyFrame KeyTime="0:0:0.45" Value="#FFFF8FB8"/>
+                <LinearColorKeyFrame KeyTime="0:0:0.9" Value="#FFE5397A"/>
+            </ColorAnimationUsingKeyFrames>
+            <DoubleAnimationUsingKeyFrames Storyboard.TargetProperty="Opacity" Duration="0:0:0.9">
+                <LinearDoubleKeyFrame KeyTime="0:0:0" Value="1"/>
+                <LinearDoubleKeyFrame KeyTime="0:0:0.45" Value="0.82"/>
+                <LinearDoubleKeyFrame KeyTime="0:0:0.9" Value="1"/>
+            </DoubleAnimationUsingKeyFrames>
+        </Storyboard>
+
         <Style x:Key="NoticeCard" TargetType="Border">
             <Setter Property="Background" Value="{DynamicResource ThemeCardBackgroundBrush}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource ThemeCardBorderBrush}"/>
@@ -65,6 +83,20 @@
                 <Trigger Property="IsMouseOver" Value="True">
                     <Setter Property="BorderBrush" Value="{DynamicResource ThemeTopmostAccentLineBrush}"/>
                 </Trigger>
+                <!-- 等待人工确认：玫瑰红描边 -->
+                <DataTrigger Binding="{Binding StatusKind}" Value="pending">
+                    <Setter Property="BorderBrush" Value="#FFE5397A"/>
+                    <Setter Property="Background" Value="#FFFDE8F0"/>
+                </DataTrigger>
+                <!-- 执行报错：深玫瑰红描边 -->
+                <DataTrigger Binding="{Binding StatusKind}" Value="error">
+                    <Setter Property="BorderBrush" Value="#FFC2185B"/>
+                    <Setter Property="Background" Value="#FFFFE0EA"/>
+                </DataTrigger>
+                <!-- 正常完成：柔和绿 -->
+                <DataTrigger Binding="{Binding StatusKind}" Value="success">
+                    <Setter Property="BorderBrush" Value="#FF6FB98F"/>
+                </DataTrigger>
             </Style.Triggers>
         </Style>
 
@@ -94,6 +126,8 @@
             <!-- 标题栏 -->
             <Grid Grid.Row="0" x:Name="TitleBar"
                   MouseLeftButtonDown="TitleBar_MouseLeftButtonDown"
+                  MouseMove="TitleBar_MouseMove"
+                  MouseLeftButtonUp="TitleBar_MouseLeftButtonUp"
                   Background="Transparent">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
                     <TextBlock Text="🔔" FontSize="14" VerticalAlignment="Center" Margin="0,0,6,0"/>
@@ -105,6 +139,9 @@
                                Foreground="{DynamicResource ThemeTextSecondaryBrush}"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,8,0">
+                    <Button x:Name="ClearAllBtn" Content="清" Style="{StaticResource NoticeTitleBtn}"
+                            FontSize="11" FontWeight="SemiBold"
+                            ToolTip="一键清空全部通知（可 Ctrl+Z 撤销）" Click="ClearAllBtn_Click"/>
                     <Button x:Name="RefreshBtn" Content="⟳" Style="{StaticResource NoticeTitleBtn}"
                             ToolTip="立即刷新" Click="RefreshBtn_Click"/>
                     <Button x:Name="CloseBtn" Content="✕" Style="{StaticResource NoticeTitleBtn}"
@@ -120,8 +157,18 @@
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          ScrollViewer.VerticalScrollBarVisibility="Auto"
                          ScrollViewer.CanContentScroll="False"
-                         MouseLeftButtonUp="NoticeList_MouseLeftButtonUp"
+                         PreviewMouseDown="NoticeList_PreviewMouseDown"
                          MouseDoubleClick="NoticeList_MouseDoubleClick">
+                    <ListBox.ContextMenu>
+                        <ContextMenu>
+                            <MenuItem Header="📁 在资源管理器打开项目" Click="OpenProject_Click" Tag="explorer"/>
+                            <MenuItem Header="⌨ 在 Windows 终端打开" Click="OpenProject_Click" Tag="terminal"/>
+                            <MenuItem Header="▣ 在 VS Code 打开" Click="OpenProject_Click" Tag="vscode"/>
+                            <MenuItem Header="🖱 在 Cursor 打开" Click="OpenProject_Click" Tag="cursor"/>
+                            <Separator/>
+                            <MenuItem Header="✓ 标记已处理" Click="MarkHandledMenu_Click"/>
+                        </ContextMenu>
+                    </ListBox.ContextMenu>
                     <ListBox.ItemTemplate>
                         <DataTemplate DataType="{x:Type local:AgentNotice}">
                             <Border Style="{StaticResource NoticeCard}">
@@ -146,7 +193,25 @@
                                         <TextBlock Text="{Binding StatusText}"
                                                    FontSize="10" Margin="0,1,0,0"
                                                    Foreground="{DynamicResource ThemeTopmostAccentLineBrush}"
-                                                   TextTrimming="CharacterEllipsis"/>
+                                                   TextTrimming="CharacterEllipsis">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding StatusKind}" Value="pending">
+                                                            <Setter Property="Foreground" Value="#FFC2185B"/>
+                                                            <Setter Property="FontWeight" Value="SemiBold"/>
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding StatusKind}" Value="error">
+                                                            <Setter Property="Foreground" Value="#FFB71C1C"/>
+                                                            <Setter Property="FontWeight" Value="Bold"/>
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding StatusKind}" Value="success">
+                                                            <Setter Property="Foreground" Value="#FF3B8F5F"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
                                         <TextBlock Text="{Binding Title}"
                                                    FontSize="12" FontWeight="SemiBold"
                                                    Foreground="{DynamicResource ThemeTextPrimaryBrush}"
@@ -158,6 +223,19 @@
                                                    TextTrimming="CharacterEllipsis" MaxHeight="28"
                                                    TextWrapping="Wrap" Margin="0,2,0,0"
                                                    ToolTip="{Binding Detail}"/>
+                                        <!-- 项目路径 + 耗时（Webhook 通知提供，用于上下文跳转） -->
+                                        <StackPanel Orientation="Horizontal" Margin="0,3,0,0"
+                                                    Visibility="{Binding ProjectPath, Converter={StaticResource EmptyToCollapsedConverter}}">
+                                            <TextBlock Text="📁" FontSize="10" Margin="0,0,4,0"/>
+                                            <TextBlock Text="{Binding ProjectPath}" FontSize="10"
+                                                       Foreground="{DynamicResource ThemeTextTertiaryBrush}"
+                                                       TextTrimming="CharacterEllipsis" MaxWidth="190"
+                                                       ToolTip="{Binding ProjectPath}"/>
+                                            <TextBlock Text="{Binding ElapsedText}" FontSize="10"
+                                                       Foreground="{DynamicResource ThemeTextTertiaryBrush}"
+                                                       Margin="8,0,0,0"
+                                                       Visibility="{Binding ElapsedText, Converter={StaticResource EmptyToCollapsedConverter}}"/>
+                                        </StackPanel>
                                     </StackPanel>
                                 </Grid>
                             </Border>
@@ -177,7 +255,7 @@
             <!-- 底部提示 -->
             <Border Grid.Row="2" BorderThickness="0,1,0,0"
                     BorderBrush="{DynamicResource ThemeSeparatorBrush}">
-                <TextBlock Text="💡 单击打开对应项目 · 双击标记已处理" FontSize="10"
+                <TextBlock Text="💡 中键打开 · 双击已处理 · 标题栏「清」一键清空" FontSize="10"
                            Foreground="{DynamicResource ThemeTextTertiaryBrush}"
                            VerticalAlignment="Center" HorizontalAlignment="Center"/>
             </Border>

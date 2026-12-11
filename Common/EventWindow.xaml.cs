@@ -27,6 +27,9 @@ namespace PinToDesk.Common
         private DateTime _selectedDate;   // 当前选中的日期
         private bool _inDayDetail = false;
 
+        /// <summary>事件数据发生新增/编辑/删除后通知主窗立即刷新速览与预警条</summary>
+        public event Action? EventsChanged;
+
         private static readonly string[] WeekDayNames = { "星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六" };
 
         public EventWindow(EventService eventService)
@@ -52,9 +55,22 @@ namespace PinToDesk.Common
         {
             _eventService.SaveEvents(_allEvents);
             _eventService.Flush();
+            EventsChanged?.Invoke();
         }
 
-        private HashSet<DateTime> EventDates => _allEvents.Select(e => e.EventDate.Date).ToHashSet();
+        // 含重复规则展开：月视图范围内所有应显示事件的日期（每周/每月/每年/农历）
+        private HashSet<DateTime> EventDates
+        {
+            get
+            {
+                var set = _allEvents.Where(e => (e.RepeatRule ?? "none") == "none")
+                                    .Select(e => e.EventDate.Date).ToHashSet();
+                var monthStart = new DateTime(_viewMonth.Year, _viewMonth.Month, 1);
+                foreach (var e in _eventService.GetExpanded(monthStart.AddDays(-7), 45))
+                    set.Add(e.EventDate.Date);
+                return set;
+            }
+        }
 
         // ══════════════════════════════════════════════
         // 月历渲染
@@ -216,6 +232,35 @@ namespace PinToDesk.Common
         // ══════════════════════════════════════════════
         // 事件增删改
         // ══════════════════════════════════════════════
+        /// <summary>事件 → 今日重要待办：到点提醒后未处理时，一键转为今日高优先级待办并双向关联</summary>
+        private void ConvertEventToTodo_Click(object sender, RoutedEventArgs e)
+        {
+            var id = (Guid)((Button)sender).Tag;
+            var ev = _allEvents.FirstOrDefault(x => x.Id == id);
+            if (ev == null) return;
+
+            var main = System.Windows.Application.Current.MainWindow as MainWindow;
+            if (main == null) return;
+
+            // 避免重复转换
+            if (ev.LinkedTodoId.HasValue && ev.LinkedTodoId.Value != Guid.Empty)
+            {
+                if (MessageBox.Show("该事件已关联待办，是否仍要再创建一条今日待办？",
+                        "已关联", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                    return;
+            }
+
+            // 截止日设为今天，优先级 high
+            string title = $"【日程】{ev.Title}";
+            var created = main.AddTodoItem(title, DateTime.Today, "high", "none", true,
+                linkedEventId: ev.Id);
+            ev.LinkedTodoId = created?.Id;
+            ev.ReminderFired = true;
+            PersistEvents();
+            RefreshDayEvents();
+            MessageBox.Show($"已转为今日重要待办：{title}", "转换成功", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+
         private void AddEventBtn_Click(object sender, RoutedEventArgs e) => OpenNewEventDialog(_selectedDate);
 
         /// <summary>供主窗口 Ctrl+N / 新建事件按钮调用：打开新建事件对话框并保存。</summary>
@@ -234,6 +279,7 @@ namespace PinToDesk.Common
             };
             if (dlg.ShowDialog() == true && dlg.Result != null)
             {
+                App.UndoRedo.Record($"新建事件「{dlg.Result.Title}」");
                 _allEvents.Add(dlg.Result);
                 PersistEvents();
                 // 跳到新事件所在日期并刷新视图
@@ -256,6 +302,7 @@ namespace PinToDesk.Common
             dlg.Owner = this;
             if (dlg.ShowDialog() == true && dlg.Result != null)
             {
+                App.UndoRedo.Record($"编辑事件「{item.Title}」");
                 PersistEvents();
                 RefreshDayEvents();
                 DiagnosticLogger.RecordStep("Event", $"编辑事件 {item.Title}");
@@ -271,6 +318,7 @@ namespace PinToDesk.Common
             if (MessageBox.Show($"确定删除事件「{item.Title}」吗？", "删除事件",
                     MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
             {
+                App.UndoRedo.Record($"删除事件「{item.Title}」");
                 _allEvents.Remove(item);
                 PersistEvents();
                 RefreshDayEvents();
@@ -299,6 +347,22 @@ namespace PinToDesk.Common
         }
 
         private void CloseBtn_Click(object sender, RoutedEventArgs e) => Close();
+
+        /// <summary>热重载：外部同步工具更新 events.jsonl 后重新加载并刷新当前视图</summary>
+        public void ReloadFromDisk()
+        {
+            try
+            {
+                RefreshEvents();
+                RenderCalendar();
+                if (_inDayDetail) RefreshDayEvents();
+                else ShowCalendarView();
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLogger.RecordStep("Watch", $"事件热重载失败: {ex.Message}");
+            }
+        }
 
         public void FlushAndClose()
         {
