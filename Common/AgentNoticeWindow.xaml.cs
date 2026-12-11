@@ -403,29 +403,42 @@ namespace PinToDesk.Common
         private void ClearAllBtn_Click(object sender, RoutedEventArgs e)
         {
             // 无提示、无确认：点击即清空；误清空可用 Ctrl+Z 撤销
-            if (_notices.Count == 0) return;
-
-            int count = _notices.Count;
-            App.UndoRedo.Record($"清空 {count} 条 Agent 通知");
-            // 先把当前所有 ID 记入"已弹出"集合：撤销恢复后这些通知重新出现时，
-            // 不会被 AutoPopupFor 误判为"新到达"而重复弹窗打扰用户。
-            foreach (var n in _notices) _poppedNoticeIds.Add(n.Id);
-            int marked = _service.MarkHandledBatch(_notices.Select(n => n.Id));
-
-            // 关闭对应的系统 toast（尽力而为，不影响本地清空）
-            foreach (var n in _notices)
+            if (_notices.Count > 0)
             {
-                try { AgentLaunchService.TryDismissSystemToast(n); } catch { }
+                int count = _notices.Count;
+                App.UndoRedo.Record($"清空 {count} 条 Agent 通知");
+                // 先把当前所有 ID 记入"已弹出"集合：撤销恢复后这些通知重新出现时，
+                // 不会被 AutoPopupFor 误判为"新到达"而重复弹窗打扰用户。
+                foreach (var n in _notices) _poppedNoticeIds.Add(n.Id);
+                int marked = _service.MarkHandledBatch(_notices.Select(n => n.Id));
+
+                // 关闭对应的系统 toast（尽力而为，不影响本地清空）
+                foreach (var n in _notices)
+                {
+                    try { AgentLaunchService.TryDismissSystemToast(n); } catch { }
+                }
+
+                _notices.Clear();
+                // 更新指纹基线：清空不改变系统库，但强制下一轮全量刷新确保状态一致
+                try { _lastDbFingerprint = _service.GetDbFingerprint(); } catch { }
+                _ticksSinceFullRefresh = 0;
+
+                CountText.Text = "(0)";
+                EmptyPlaceholder.Visibility = Visibility.Visible;
+                DiagnosticLogger.RecordStep("AgentNotice", $"一键清空：{count} 条（实际标记 {marked} 条）");
             }
 
-            _notices.Clear();
-            // 更新指纹基线：清空不改变系统库，但强制下一轮全量刷新确保状态一致
-            try { _lastDbFingerprint = _service.GetDbFingerprint(); } catch { }
-            _ticksSinceFullRefresh = 0;
-
-            CountText.Text = "(0)";
-            EmptyPlaceholder.Visibility = Visibility.Visible;
-            DiagnosticLogger.RecordStep("AgentNotice", $"一键清空：{count} 条（实际标记 {marked} 条）");
+            // 清空后立即隐藏整个 PinToDesk（主窗 + 通知栏 + 其他子窗口）。
+            // 复用主窗 SafeHide：托盘常驻，Ctrl+D 可再次唤出；撤销恢复的通知不会自动弹出打扰。
+            try
+            {
+                _ownerTodo?.SafeHide();
+                DiagnosticLogger.RecordStep("AgentNotice", "清空按钮触发：主窗与通知栏已自动隐藏");
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLogger.RecordStep("AgentNotice", $"清空后自动隐藏失败: {ex.Message}");
+            }
         }
 
         private void RefreshBtn_Click(object sender, RoutedEventArgs e) => RefreshNotices();
