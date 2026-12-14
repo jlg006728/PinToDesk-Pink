@@ -22,6 +22,7 @@ namespace PinToDesk.Models
         private Guid? _linkedTodoId = null;        // 关联待办（双向）
         private bool _reminderFired = false;       // 提醒是否已触发（用于"一键转待办"）
         private Guid _seriesId = Guid.Empty;       // 重复序列 Id（同一规则的事件共享）
+        private System.Collections.Generic.List<string> _completedDates = new(); // 已完成的实例日期（yyyy-MM-dd），重复事件按次独立完成
 
         public Guid Id { get; set; } = Guid.NewGuid();
 
@@ -56,6 +57,41 @@ namespace PinToDesk.Models
             set { _seriesId = value; OnPropertyChanged(nameof(SeriesId)); }
         }
 
+        /// <summary>已完成的实例日期列表（yyyy-MM-dd）。重复事件按发生日期分别标记完成。</summary>
+        public System.Collections.Generic.List<string> CompletedDates
+        {
+            get => _completedDates;
+            set
+            {
+                _completedDates = value ?? new System.Collections.Generic.List<string>();
+                OnPropertyChanged(nameof(CompletedDates));
+                OnPropertyChanged(nameof(IsCompleted));
+            }
+        }
+
+        /// <summary>本实例（按其发生日期）是否已完成</summary>
+        [JsonIgnore]
+        public bool IsCompleted => _completedDates.Contains(_eventDate.ToString("yyyy-MM-dd"));
+
+        /// <summary>切换本实例完成状态，返回切换后是否为已完成</summary>
+        public bool ToggleCompleted()
+        {
+            string key = _eventDate.ToString("yyyy-MM-dd");
+            bool nowCompleted;
+            if (_completedDates.Contains(key))
+            {
+                _completedDates.Remove(key);
+                nowCompleted = false;
+            }
+            else
+            {
+                _completedDates.Add(key);
+                nowCompleted = true;
+            }
+            OnPropertyChanged(nameof(IsCompleted));
+            return nowCompleted;
+        }
+
         /// <summary>事件标题</summary>
         public string Title
         {
@@ -81,6 +117,7 @@ namespace PinToDesk.Models
                     _eventDate = value.Date;
                     OnPropertyChanged(nameof(EventDate));
                     OnPropertyChanged(nameof(DateText));
+                    OnPropertyChanged(nameof(IsCompleted));
                 }
             }
         }

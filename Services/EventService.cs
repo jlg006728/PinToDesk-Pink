@@ -135,6 +135,7 @@ namespace PinToDesk.Services
                 SeriesId = src.SeriesId,
                 LinkedTodoId = src.LinkedTodoId,
                 ReminderFired = src.ReminderFired,
+                CompletedDates = new List<string>(src.CompletedDates ?? new List<string>()),
                 CreatedAt = src.CreatedAt
             };
         }

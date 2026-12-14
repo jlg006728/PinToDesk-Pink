@@ -11,6 +11,8 @@ namespace PinToDesk.Models
         private int _order = 0;
         private DateTime? _dueDate = null;
         private bool _isCompleted = false;
+        // 每周重复任务的"出现日"：0=周日,1=周一,...,6=周六；-1=未指定（沿用截止日当天出现，兼容旧数据）
+        private int _repeatWeekday = -1;
         private string _priority = "medium";
         private string _repeatRule = "none";
         private bool _reminderEnabled = false;
@@ -184,6 +186,27 @@ namespace PinToDesk.Models
                     _repeatRule = value;
                     OnPropertyChanged(nameof(RepeatRule));
                     OnPropertyChanged(nameof(RepeatText));
+                }
+            }
+        }
+
+        /// <summary>
+        /// 每周重复任务的"出现日"（0=周日,1=周一,...,6=周六；-1=未指定）。
+        /// 仅对 RepeatRule=weekly 生效：任务只在每周的这一天才开始显示/可勾选。
+        /// 出现后一直显示直到完成；完成后生成的下一期要等到下一周的这一天才出现。
+        /// 这样可防止当周连点多次把未来几周的实例都提前勾掉。
+        /// </summary>
+        public int RepeatWeekday
+        {
+            get => _repeatWeekday;
+            set
+            {
+                if (_repeatWeekday != value)
+                {
+                    _repeatWeekday = value;
+                    OnPropertyChanged(nameof(RepeatWeekday));
+                    OnPropertyChanged(nameof(RepeatDayText));
+                    OnPropertyChanged(nameof(AppearDate));
                 }
             }
         }
@@ -450,10 +473,54 @@ namespace PinToDesk.Models
         public string RepeatText => RepeatRule switch
         {
             "daily" => "🔁 每天",
-            "weekly" => "🔁 每周",
+            "weekly" => RepeatWeekday >= 0 && RepeatWeekday <= 6
+                ? $"🔁 每周{WeekdayName(RepeatWeekday)}"
+                : "🔁 每周",
             "monthly" => "🔁 每月",
             _ => string.Empty
         };
+
+        /// <summary>每周出现日的简短文本（编辑界面回显用）</summary>
+        [JsonIgnore]
+        public string RepeatDayText => RepeatWeekday >= 0 && RepeatWeekday <= 6
+            ? $"每周{WeekdayName(RepeatWeekday)}"
+            : string.Empty;
+
+        private static string WeekdayName(int w) => w switch
+        {
+            0 => "日", 1 => "一", 2 => "二", 3 => "三", 4 => "四", 5 => "五", 6 => "六",
+            _ => string.Empty
+        };
+
+        /// <summary>
+        /// 本实例最早可显示/可勾选的日期。
+        /// weekly + 指定出现日：取"截止日所在周（周一为首）的目标星期几"那一天；
+        /// 若目标日已晚于截止日（说明截止日在目标日之前），则回退一周，保证出现日不晚于截止日。
+        /// 其他情况一律＝截止日当天（即沿用旧行为，不做隐藏）。
+        /// </summary>
+        [JsonIgnore]
+        public DateTime? AppearDate
+        {
+            get
+            {
+                if (!DueDate.HasValue) return null;
+                if (RepeatRule != "weekly" || RepeatWeekday < 0 || RepeatWeekday > 6)
+                    return DueDate.Value.Date;
+
+                var due = DueDate.Value.Date;
+                // 周一为一周起点：due 距本周一的偏移天数
+                int offsetFromMonday = ((int)due.DayOfWeek + 6) % 7; // 周一=0 … 周日=6
+                var monday = due.AddDays(-offsetFromMonday);
+                int targetOffset = (RepeatWeekday + 6) % 7;          // 把 0=周日 转成相对周一的偏移(周日=6)
+                var appear = monday.AddDays(targetOffset);
+                if (appear > due) appear = appear.AddDays(-7);       // 目标日晚于截止日→用上一周的那天
+                return appear;
+            }
+        }
+
+        /// <summary>本实例当前是否已到出现日（到日子才显示/可勾选）</summary>
+        [JsonIgnore]
+        public bool HasAppeared => !AppearDate.HasValue || AppearDate.Value.Date <= DateTime.Today;
 
         public event PropertyChangedEventHandler? PropertyChanged;
 

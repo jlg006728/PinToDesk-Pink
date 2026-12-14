@@ -197,13 +197,58 @@ namespace PinToDesk.Common
         private void RefreshDayEvents()
         {
             RefreshEvents();
-            var list = _allEvents.Where(e => e.EventDate.Date == _selectedDate.Date)
-                                 .OrderBy(e => e.StartTime).ToList();
-            EventList.ItemsSource = list;
-            DetailCount.Text = $"共 {list.Count} 个事件";
+            // 用 GetExpanded 展开重复事件：历史某天的重复实例也能点进去回看，
+            // 且展开实例已继承 CompletedDates，完成状态按当天日期独立显示。
+            var list = _eventService.GetExpanded(_selectedDate, 1)
+                                    .Where(e => e.EventDate.Date == _selectedDate.Date)
+                                    .OrderBy(e => e.StartTime).ToList();
+            var pending = list.Where(e => !e.IsCompleted).ToList();
+            var done = list.Where(e => e.IsCompleted).ToList();
+
+            EventList.ItemsSource = pending;
+            CompletedEventList.ItemsSource = done;
+            DetailCount.Text = $"共 {list.Count} 个事件" + (done.Count > 0 ? $" · 已完成 {done.Count}" : "");
             EmptyEventHint.Visibility = list.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+            CompletedSection.Visibility = done.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            CompletedToggle.Content = $"✅ 已完成 {done.Count} 项（点击回看）";
             // 同步刷新月历高亮（返回时生效）
             RenderCalendar();
+        }
+
+        /// <summary>完成勾选：对原始事件按发生日期标记完成，避免重复实例改到副本。</summary>
+        private void CompleteEventBtn_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is not Button btn || btn.Tag is not Guid id) return;
+            var displayed = btn.DataContext as EventItem;
+            if (displayed == null) return;
+            DateTime occurred = displayed.EventDate.Date;
+
+            var original = _allEvents.FirstOrDefault(x => x.Id == id);
+            if (original == null) return;
+
+            string key = occurred.ToString("yyyy-MM-dd");
+            bool nowDone;
+            if (original.CompletedDates.Contains(key))
+            {
+                original.CompletedDates.Remove(key);
+                nowDone = false;
+            }
+            else
+            {
+                original.CompletedDates.Add(key);
+                nowDone = true;
+            }
+
+            App.UndoRedo.Record($"{(nowDone ? "完成" : "取消完成")}事件「{original.Title}」");
+            PersistEvents();
+            RefreshDayEvents();
+            DiagnosticLogger.RecordStep("Event", $"{(nowDone ? "完成" : "取消完成")}事件 {original.Title} @ {occurred:yyyy-MM-dd}");
+        }
+
+        private void CompletedToggle_Click(object sender, RoutedEventArgs e)
+        {
+            CompletedEventList.Visibility = CompletedToggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private void OnDayClicked(DateTime date)

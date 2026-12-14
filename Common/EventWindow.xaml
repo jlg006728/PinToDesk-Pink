@@ -106,6 +106,68 @@
                 </Setter.Value>
             </Setter>
         </Style>
+
+        <!-- 事件卡片（未完成列表与已完成列表共用） -->
+        <DataTemplate x:Key="EventItemTemplate" DataType="{x:Type local:EventItem}">
+            <Border Padding="10,8" Margin="10,3" CornerRadius="10"
+                    Background="{DynamicResource ThemeCardBackgroundBrush}"
+                    BorderBrush="{DynamicResource ThemeCardBorderBrush}" BorderThickness="1">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Grid Grid.Row="0">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="🕐" FontSize="12" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                            <TextBlock Text="{Binding TimeRangeText}" FontSize="11" FontWeight="SemiBold"
+                                       VerticalAlignment="Center" Foreground="#D6336C"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Button Tag="{Binding Id}" Click="CompleteEventBtn_Click" ToolTip="标记完成 / 取消完成"
+                                    Width="22" Height="24" FontSize="13">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource EvtWinTitleBtn}">
+                                        <Setter Property="Content" Value="☐"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsCompleted}" Value="True">
+                                                <Setter Property="Content" Value="☑"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                            </Button>
+                            <Button Content="💖" Style="{StaticResource EvtWinTitleBtn}" Width="24" Height="24"
+                                    Tag="{Binding Id}" Click="ConvertEventToTodo_Click" ToolTip="转为今日重要待办"/>
+                            <Button Content="✎" Style="{StaticResource EvtWinTitleBtn}" Width="24" Height="24"
+                                    Tag="{Binding Id}" Click="EditEventBtn_Click" ToolTip="编辑"/>
+                            <Button Content="✕" Style="{StaticResource EvtWinTitleBtn}" Width="24" Height="24"
+                                    Tag="{Binding Id}" Click="DeleteEventBtn_Click" ToolTip="删除"/>
+                        </StackPanel>
+                    </Grid>
+                    <TextBlock Grid.Row="1" Text="{Binding Title}" FontSize="12.5" FontWeight="SemiBold"
+                               TextWrapping="Wrap" Margin="0,4,0,0"
+                               Foreground="{DynamicResource ThemeTextPrimaryBrush}">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsCompleted}" Value="True">
+                                        <Setter Property="TextDecorations" Value="Strikethrough"/>
+                                        <Setter Property="Opacity" Value="0.5"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,3,0,0">
+                        <TextBlock Text="⏰" FontSize="10" Margin="0,0,4,0"/>
+                        <TextBlock Text="{Binding RemindText}" FontSize="10"
+                                   Foreground="{DynamicResource ThemeTextTertiaryBrush}"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </DataTemplate>
     </Window.Resources>
 
     <Border Background="{DynamicResource ThemeWindowBackgroundBrush}"
@@ -222,55 +284,54 @@
                     </Grid>
                 </Border>
 
-                <!-- 当天事件列表 -->
+                <!-- 当天事件列表：未完成 + 已完成折叠区 -->
                 <Grid Grid.Row="1">
-                    <ListBox x:Name="EventList" Background="Transparent" BorderThickness="0"
-                             ItemContainerStyle="{StaticResource EvtItem}"
-                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                             ScrollViewer.VerticalScrollBarVisibility="Auto"
-                             ScrollViewer.CanContentScroll="False">
-                        <ListBox.ItemTemplate>
-                            <DataTemplate DataType="{x:Type local:EventItem}">
-                                <Border Padding="10,8" Margin="10,3" CornerRadius="10"
-                                        Background="{DynamicResource ThemeCardBackgroundBrush}"
-                                        BorderBrush="{DynamicResource ThemeCardBorderBrush}" BorderThickness="1">
-                                    <Grid>
-                                        <Grid.RowDefinitions>
-                                            <RowDefinition Height="Auto"/>
-                                            <RowDefinition Height="Auto"/>
-                                            <RowDefinition Height="Auto"/>
-                                        </Grid.RowDefinitions>
-                                        <Grid Grid.Row="0">
-                                            <StackPanel Orientation="Horizontal">
-                                                <TextBlock Text="🕐" FontSize="12" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                                <TextBlock Text="{Binding TimeRangeText}" FontSize="11" FontWeight="SemiBold"
-                                                           VerticalAlignment="Center" Foreground="#D6336C"/>
-                                            </StackPanel>
-                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                                <Button Content="💖" Style="{StaticResource EvtWinTitleBtn}" Width="24" Height="24"
-                                                        Tag="{Binding Id}" Click="ConvertEventToTodo_Click" ToolTip="转为今日重要待办"/>
-                                                <Button Content="✎" Style="{StaticResource EvtWinTitleBtn}" Width="24" Height="24"
-                                                        Tag="{Binding Id}" Click="EditEventBtn_Click" ToolTip="编辑"/>
-                                                <Button Content="✕" Style="{StaticResource EvtWinTitleBtn}" Width="24" Height="24"
-                                                        Tag="{Binding Id}" Click="DeleteEventBtn_Click" ToolTip="删除"/>
-                                            </StackPanel>
-                                        </Grid>
-                                        <TextBlock Grid.Row="1" Text="{Binding Title}" FontSize="12.5" FontWeight="SemiBold"
-                                                   TextWrapping="Wrap" Margin="0,4,0,0"
-                                                   Foreground="{DynamicResource ThemeTextPrimaryBrush}"/>
-                                        <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,3,0,0">
-                                            <TextBlock Text="⏰" FontSize="10" Margin="0,0,4,0"/>
-                                            <TextBlock Text="{Binding RemindText}" FontSize="10"
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel>
+                            <ListBox x:Name="EventList" Background="Transparent" BorderThickness="0"
+                                     ItemContainerStyle="{StaticResource EvtItem}" ItemTemplate="{StaticResource EventItemTemplate}"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                                     ScrollViewer.CanContentScroll="False"/>
+                            <TextBlock x:Name="EmptyEventHint" Text="🌷 这一天还没有事件哦～" FontSize="12.5"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"
+                                       Foreground="{DynamicResource ThemeTextPlaceholderBrush}" IsHitTestVisible="False"
+                                       Margin="0,40,0,0"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                    <!-- 已完成分组（可展开回看） -->
+                    <StackPanel Grid.Row="1" x:Name="CompletedSection" Visibility="Collapsed">
+                        <ToggleButton x:Name="CompletedToggle" HorizontalAlignment="Stretch" Cursor="Hand"
+                                      Background="Transparent" BorderThickness="0" Padding="14,6" Click="CompletedToggle_Click">
+                            <ToggleButton.Template>
+                                <ControlTemplate TargetType="ToggleButton">
+                                    <Border Padding="{TemplateBinding Padding}" Background="Transparent">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock x:Name="arrow" Text="▸" FontSize="11" Margin="0,0,6,0"
                                                        Foreground="{DynamicResource ThemeTextTertiaryBrush}"/>
+                                            <ContentPresenter Content="{TemplateBinding Content}"
+                                                              VerticalAlignment="Center"/>
                                         </StackPanel>
-                                    </Grid>
-                                </Border>
-                            </DataTemplate>
-                        </ListBox.ItemTemplate>
-                    </ListBox>
-                    <TextBlock x:Name="EmptyEventHint" Text="🌷 这一天还没有事件哦～" FontSize="12.5"
-                               HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"
-                               Foreground="{DynamicResource ThemeTextPlaceholderBrush}" IsHitTestVisible="False"/>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsChecked" Value="True">
+                                            <Setter TargetName="arrow" Property="Text" Value="▾"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </ToggleButton.Template>
+                        </ToggleButton>
+                        <ListBox x:Name="CompletedEventList" Background="Transparent" BorderThickness="0" Visibility="Collapsed"
+                                 MaxHeight="150"
+                                 ItemContainerStyle="{StaticResource EvtItem}" ItemTemplate="{StaticResource EventItemTemplate}"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                 ScrollViewer.CanContentScroll="False"/>
+                    </StackPanel>
                 </Grid>
 
                 <!-- 底部：新建事件 -->

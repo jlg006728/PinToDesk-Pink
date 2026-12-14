@@ -130,12 +130,33 @@
                                    Foreground="{DynamicResource ThemeTextSecondaryBrush}"
                                    VerticalAlignment="Center"/>
                         <ComboBox x:Name="RepeatCombo" Grid.Column="1" FontSize="11"
-                                  Style="{StaticResource FluentComboBox}">
+                                  Style="{StaticResource FluentComboBox}"
+                                  SelectionChanged="RepeatCombo_SelectionChanged">
                             <ComboBoxItem Content="不重复" Tag="none" IsSelected="True"/>
                             <ComboBoxItem Content="每天" Tag="daily"/>
-                            <ComboBoxItem Content="每周" Tag="weekly"/>
+                            <ComboBoxItem Content="每周（指定星期出现）" Tag="weekly"/>
                             <ComboBoxItem Content="每月" Tag="monthly"/>
                         </ComboBox>
+                    </Grid>
+                    <!-- 每周出现日：选择"每周"时显示，指定在周几自动生成/显示该任务 -->
+                    <Grid x:Name="RepeatWeekdayRow" Margin="80,4,0,0" Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="每周" FontSize="10" VerticalAlignment="Center" Margin="0,0,4,0"
+                                       Foreground="{DynamicResource ThemeTextSecondaryBrush}"/>
+                            <ComboBox x:Name="RepeatWeekdayCombo" FontSize="10" Width="150"
+                                      Style="{StaticResource FluentComboBox}">
+                                <ComboBoxItem Content="周日出现" Tag="0"/>
+                                <ComboBoxItem Content="周一出现" Tag="1"/>
+                                <ComboBoxItem Content="周二出现" Tag="2"/>
+                                <ComboBoxItem Content="周三出现" Tag="3"/>
+                                <ComboBoxItem Content="周四出现" Tag="4"/>
+                                <ComboBoxItem Content="周五出现" Tag="5"/>
+                                <ComboBoxItem Content="周六出现" Tag="6" IsSelected="True"/>
+                            </ComboBox>
+                            <TextBlock Text="· 只在当天出现，完成一次后下周同一天再来" FontSize="9" VerticalAlignment="Center"
+                                       Margin="6,0,0,0" Foreground="{DynamicResource ThemeTextSecondaryBrush}"
+                                       TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
                     </Grid>
                     <CheckBox x:Name="ReminderCheck" Content="⏰ 到期提醒"
                               Style="{StaticResource FluentCheckBox}" FontSize="11"

@@ -19,6 +19,8 @@ namespace PinToDesk
         public DateTime? DueDate { get; private set; } = null;
         public string Priority { get; private set; } = "medium";
         public string RepeatRule { get; private set; } = "none";
+        /// <summary>每周出现日：0=周日…6=周六；-1=未指定</summary>
+        public int RepeatWeekday { get; private set; } = -1;
         public bool ReminderEnabled { get; private set; } = false;
         public int RemindDays { get; private set; } = 0;
         public int RemindHours { get; private set; } = 0;
@@ -60,12 +62,18 @@ namespace PinToDesk
                 : "23:59";
             Priority = string.IsNullOrEmpty(item.Priority) ? "medium" : item.Priority;
             RepeatRule = string.IsNullOrEmpty(item.RepeatRule) ? "none" : item.RepeatRule;
+            // 每周出现日：旧数据无此字段(-1)时，默认沿用截止日的星期几
+            RepeatWeekday = item.RepeatWeekday >= 0 && item.RepeatWeekday <= 6
+                ? item.RepeatWeekday
+                : (item.DueDate.HasValue ? (int)item.DueDate.Value.DayOfWeek : 6);
             ReminderEnabled = item.ReminderEnabled;
             RemindDays = Math.Max(0, item.RemindDays);
             RemindHours = Math.Max(0, item.RemindHours);
             RemindMinutes = Math.Max(0, item.RemindMinutes);
             SelectComboByTag(PriorityCombo, Priority);
             SelectComboByTag(RepeatCombo, RepeatRule);
+            SelectComboByTag(RepeatWeekdayCombo, RepeatWeekday.ToString());
+            UpdateRepeatWeekdayVisibility();
             ReminderCheck.IsChecked = ReminderEnabled;
             RemindDaysBox.Text = RemindDays.ToString();
             RemindHoursBox.Text = RemindHours.ToString();
@@ -87,6 +95,19 @@ namespace PinToDesk
         private void TimerModeCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
         {
             UpdateTimerDurationVisibility();
+        }
+
+        /// <summary>选择"每周"时展开"每周几出现"下拉行</summary>
+        private void RepeatCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+        {
+            UpdateRepeatWeekdayVisibility();
+        }
+
+        private void UpdateRepeatWeekdayVisibility()
+        {
+            if (RepeatWeekdayRow == null || RepeatCombo == null) return;
+            string? rule = (RepeatCombo.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag?.ToString();
+            RepeatWeekdayRow.Visibility = rule == "weekly" ? Visibility.Visible : Visibility.Collapsed;
         }
 
         /// <summary>勾选「到期提醒」后才展开提前量输入行</summary>
@@ -309,6 +330,10 @@ namespace PinToDesk
             DueDate = CombineDueDate();
             Priority = (PriorityCombo.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag?.ToString() ?? "medium";
             RepeatRule = (RepeatCombo.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag?.ToString() ?? "none";
+            // 每周出现日：仅 weekly 时读取下拉选择，其他重复规则写回 -1（未指定）
+            RepeatWeekday = RepeatRule == "weekly"
+                ? int.TryParse((RepeatWeekdayCombo.SelectedItem as System.Windows.Controls.ComboBoxItem)?.Tag?.ToString(), out int wd) ? wd : -1
+                : -1;
             ReminderEnabled = ReminderCheck.IsChecked ?? false;
             if (ReminderEnabled)
             {

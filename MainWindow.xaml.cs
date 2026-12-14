@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -31,6 +33,10 @@ namespace PinToDesk
     public partial class MainWindow : Window
     {
         private readonly ObservableCollection<TodoItem> _items = new();
+        // 列表视图：用 Filter 隐藏"每周指定星期出现、但当前周的出现日还未到"的实例。
+        // 数据仍留在 _items（排序/归档/持久化/提醒逻辑不变），只在 UI 层不显示，
+        // 从而防止连点第二次误勾到刚生成的下一期。
+        private ICollectionView? _todoView;
         private readonly TodoService _todoService;
         private readonly TodoArchiveService _todoArchiveService;
         private readonly RecycleBinService _recycleBinService;
@@ -266,6 +272,10 @@ namespace PinToDesk
             if (SortCompletedToBottom())
                 _todoService.SaveTodos(_items);
             TodoList.ItemsSource = _items;
+            // 配置"每周指定星期出现"的显示过滤：未到出现日的实例不显示/不可勾选
+            _todoView = CollectionViewSource.GetDefaultView(TodoList.ItemsSource);
+            _todoView.Filter = TodoVisibleFilter;
+            _todoView.Refresh();
 
             // 主页下方"未来几天事件"速览：常驻显示，打开即可想起近期安排
             UpcomingEventsList.ItemsSource = _upcomingEvents;
@@ -274,6 +284,7 @@ namespace PinToDesk
             // 每分钟刷新倒计时、检查到期提醒，并把跨日凌晨4点的已完成任务归档
             _reminderTimer.Tick += (s, e) =>
             {
+                RefreshTodoFilter();      // 跨天后，到出现日的每周任务自动显示
                 RefreshCountdownAndRemind();
                 RefreshUpcomingEvents();
                 if (_todoArchiveService.ArchiveFinished(_items) > 0)
@@ -719,7 +730,8 @@ namespace PinToDesk
                 {
                     AddTodoItem(dlg.ResultText, dlg.DueDate, dlg.Priority, dlg.RepeatRule, dlg.ReminderEnabled,
                                 dlg.TimerMode, dlg.TimerTargetSec,
-                                remindDays: dlg.RemindDays, remindHours: dlg.RemindHours, remindMinutes: dlg.RemindMinutes);
+                                remindDays: dlg.RemindDays, remindHours: dlg.RemindHours, remindMinutes: dlg.RemindMinutes,
+                                repeatWeekday: dlg.RepeatWeekday);
                     DiagnosticLogger.RecordStep("Todo", $"新建待办完成 (Len={dlg.ResultText.Length}, 提前 {dlg.RemindDays}天{dlg.RemindHours}时{dlg.RemindMinutes}分提醒)");
                 }
             }
@@ -1057,6 +1069,23 @@ namespace PinToDesk
             return true;
         }
 
+        /// <summary>
+        /// 列表显示过滤：每周指定星期出现的任务，若当前周的出现日还没到，
+        /// 这条实例就不显示（也就不可能被连点误勾）。已完成的历史实例照常显示。
+        /// </summary>
+        private bool TodoVisibleFilter(object obj)
+        {
+            if (obj is not TodoItem item) return true;
+            if (item.IsCompleted) return true;          // 完成的历史实例保持可见（划线/归档逻辑不变）
+            return item.HasAppeared;                     // 未到出现日的未来实例隐藏
+        }
+
+        /// <summary>刷新列表过滤（跨天、完成生成下一期后调用，让到日的实例出现/未到日的隐藏）</summary>
+        private void RefreshTodoFilter()
+        {
+            try { _todoView?.Refresh(); } catch { }
+        }
+
         // ══════════════════════════════════════════════
         // 日程：完成勾选 / 重复生成 / 到期提醒
         // ══════════════════════════════════════════════
@@ -1081,6 +1110,7 @@ namespace PinToDesk
                     DueDate = nextDue,
                     Priority = item.Priority,
                     RepeatRule = item.RepeatRule,
+                    RepeatWeekday = item.RepeatWeekday,
                     ReminderEnabled = item.ReminderEnabled,
                     RemindDays = item.RemindDays,
                     RemindHours = item.RemindHours,
@@ -1090,6 +1120,7 @@ namespace PinToDesk
 
             _remindedItems.Remove(item.Id);
             SortCompletedToBottom();
+            RefreshTodoFilter();      // 下一期若未到出现日则立即隐藏，防止连点误勾
             _todoService.SaveTodos(_items);
             _todoService.Flush();
             UpdateEmptyPlaceholder(); // 立即刷新标题栏待办数量
@@ -1101,7 +1132,7 @@ namespace PinToDesk
                 item.RaiseRefresh();
 
             foreach (var item in _items.Where(i =>
-                         i.ReminderEnabled && !i.IsCompleted && i.DueDate.HasValue))
+                         i.ReminderEnabled && !i.IsCompleted && i.DueDate.HasValue && i.HasAppeared))
             {
                 // 提醒时刻 = 截止时刻 - 提前量（提前量全 0 时即到期时刻提醒，兼容旧数据）
                 var remindAt = item.RemindAt;
@@ -1131,6 +1162,7 @@ namespace PinToDesk
                 foreach (var ev in events)
                 {
                     if (ev.ReminderFired) continue;
+                    if (ev.IsCompleted) continue; // 已完成的事件不再提醒
                     if (now >= ev.RemindAt && now <= ev.EventDate.Date.Add(ev.StartTime).AddMinutes(30))
                     {
                         ev.ReminderFired = true;
@@ -1183,7 +1215,7 @@ namespace PinToDesk
             {
                 var today = DayBoundary.DayOf(DateTime.Now);
                 var events = _eventService.GetExpanded(today, 7)
-                    .Where(e => e.EventDate.Date >= today)
+                    .Where(e => e.EventDate.Date >= today && !e.IsCompleted)
                     .OrderBy(e => e.EventDate).ThenBy(e => e.StartTime)
                     .ToList();
 
@@ -1234,7 +1266,8 @@ namespace PinToDesk
                 {
                     _agendaCacheDay = DateTime.Today;
                     _todayAgendaEvents.Clear();
-                    _todayAgendaEvents.AddRange(_eventService.GetExpanded(DateTime.Today, 2)); // 今天 + 明天
+                    _todayAgendaEvents.AddRange(_eventService.GetExpanded(DateTime.Today, 2)
+                        .Where(e => !e.IsCompleted)); // 今天 + 明天，跳过已完成
                 }
 
                 int lead = Math.Max(0, _settingsManager.Settings.AgendaBarLeadMinutes);
@@ -1382,15 +1415,22 @@ namespace PinToDesk
         public TodoItem? AddTodoItem(string title, DateTime? dueDate = null,
             string priority = "medium", string repeatRule = "none", bool reminderEnabled = false,
             string timerMode = "none", long timerTargetSec = 0, Guid? linkedEventId = null,
-            int remindDays = 0, int remindHours = 0, int remindMinutes = 0)
+            int remindDays = 0, int remindHours = 0, int remindMinutes = 0, int repeatWeekday = -1)
         {
             if (string.IsNullOrWhiteSpace(title)) return null;
+            // weekly 但未指定出现日时，默认沿用截止日的星期几
+            int effWeekday = repeatRule == "weekly"
+                ? (repeatWeekday >= 0 && repeatWeekday <= 6
+                    ? repeatWeekday
+                    : (dueDate.HasValue ? (int)dueDate.Value.DayOfWeek : -1))
+                : -1;
             var newItem = new TodoItem
             {
                 Title = title,
                 DueDate = dueDate,
                 Priority = priority ?? "medium",
                 RepeatRule = repeatRule ?? "none",
+                RepeatWeekday = effWeekday,
                 ReminderEnabled = reminderEnabled,
                 RemindDays = remindDays,
                 RemindHours = remindHours,
@@ -1401,6 +1441,7 @@ namespace PinToDesk
             };
             _items.Add(newItem);
             SortCompletedToBottom(); // 按紧急程度→截止时间归位
+            RefreshTodoFilter();
             _todoService.SaveTodos(_items);
             TodoList.ScrollIntoView(newItem);
             return newItem;
@@ -1452,6 +1493,7 @@ namespace PinToDesk
                         item.DueDate = dlg.DueDate;
                         item.Priority = dlg.Priority;
                         item.RepeatRule = dlg.RepeatRule;
+                        item.RepeatWeekday = dlg.RepeatWeekday;
                         item.ReminderEnabled = dlg.ReminderEnabled;
                         item.RemindDays = dlg.RemindDays;
                         item.RemindHours = dlg.RemindHours;
@@ -1467,6 +1509,7 @@ namespace PinToDesk
                         }
                         _remindedItems.Remove(item.Id); // 日期可能变更，重新计算提醒
                         SortCompletedToBottom(); // 优先级/日期可能被改，重新归位
+                        RefreshTodoFilter(); // 出现日/重复规则可能变更
                         _todoService.SaveTodos(_items);
                         DiagnosticLogger.RecordStep("Todo", $"编辑待办保存完成 (Len={dlg.ResultText.Length})");
                     }
@@ -2107,6 +2150,7 @@ namespace PinToDesk
                         var mem = _items.FirstOrDefault(i => i.Id == d.Id);
                         return mem == null || mem.Title != d.Title || mem.IsCompleted != d.IsCompleted
                                || mem.DueDate != d.DueDate || mem.Priority != d.Priority
+                               || mem.RepeatRule != d.RepeatRule || mem.RepeatWeekday != d.RepeatWeekday
                                || mem.Order != d.Order || mem.CompletedAt != d.CompletedAt
                                || mem.TimerMode != d.TimerMode || mem.TimerTargetSec != d.TimerTargetSec
                                || mem.ReminderEnabled != d.ReminderEnabled
@@ -2130,6 +2174,7 @@ namespace PinToDesk
                     _items.Clear();
                     foreach (var d in diskTodos) _items.Add(d);
                     SortCompletedToBottom();
+                    RefreshTodoFilter();
                     UpdateEmptyPlaceholder();
                     DiagnosticLogger.RecordStep("Watch", $"热重载待办 {_items.Count} 条");
                 }
