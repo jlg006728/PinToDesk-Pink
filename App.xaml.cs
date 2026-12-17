@@ -34,6 +34,34 @@ namespace PinToDesk
         /// <summary>全局撤销/重做服务（完成待办 / 变更事件 / 确认通知统一快照）</summary>
         public static UndoRedoService UndoRedo { get; } = new();
 
+        /// <summary>
+        /// Ctrl+Z / Ctrl+Y 是否应由本应用拦截。
+        /// 只有当前台窗口属于本进程、且键盘焦点不在文本输入框时，才拦截用于数据撤销/重做；
+        /// 否则放行给系统，避免全局键盘钩子劫持其他应用的撤销快捷键。
+        /// </summary>
+        private static bool ShouldInterceptUndoRedo()
+        {
+            try
+            {
+                // 1. 前台窗口必须属于本进程（主窗/事件窗/通知栏/编辑框等任一子窗口均可）
+                IntPtr fg = NativeMethods.GetForegroundWindow();
+                if (fg == IntPtr.Zero) return false;
+                NativeMethods.GetWindowThreadProcessId(fg, out uint fgPid);
+                if (fgPid != (uint)System.Diagnostics.Process.GetCurrentProcess().Id) return false;
+
+                // 2. 焦点在文本输入框时放行，让用户能用输入框自带的文字撤销（撤销刚打的字）
+                var focused = System.Windows.Input.Keyboard.FocusedElement;
+                if (focused is System.Windows.Controls.Primitives.TextBoxBase) return false;
+
+                return true;
+            }
+            catch
+            {
+                // 判断失败一律放行，绝不因本应用异常而吞掉其他应用的快捷键
+                return false;
+            }
+        }
+
         protected override void OnStartup(StartupEventArgs e)
         {
             // 0. 全局未捕获异常守卫与日志记录
@@ -306,21 +334,27 @@ namespace PinToDesk
             }
 
             // 撤销 / 重做：Ctrl+Z 撤销，Ctrl+Y 重做（三类数据操作统一快照）
+            // 关键：必须用 Func<bool> 的"按需拦截"重载——只有本应用窗口在前台、
+            // 且焦点不在文本输入框时才拦截；否则放行，绝不劫持其他应用的 Ctrl+Z/Y。
             _keyboardHookService.RegisterHotkey("Ctrl+Z", () =>
             {
+                if (!ShouldInterceptUndoRedo()) return false; // 放行给系统/其他应用
                 Dispatcher.BeginInvoke(() =>
                 {
                     string? desc = UndoRedo.Undo();
                     if (desc != null) _trayHelper?.ShowBalloon("↶ 已撤销", desc);
                 });
+                return true; // 本应用消费该按键
             });
             _keyboardHookService.RegisterHotkey("Ctrl+Y", () =>
             {
+                if (!ShouldInterceptUndoRedo()) return false;
                 Dispatcher.BeginInvoke(() =>
                 {
                     string? desc = UndoRedo.Redo();
                     if (desc != null) _trayHelper?.ShowBalloon("↷ 已重做", desc);
                 });
+                return true;
             });
 
             // 全局极速录入浮窗（默认 Alt+Space）：在任何全屏应用上方弹出

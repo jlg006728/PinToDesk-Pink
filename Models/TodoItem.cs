@@ -518,9 +518,22 @@ namespace PinToDesk.Models
             }
         }
 
-        /// <summary>本实例当前是否已到出现日（到日子才显示/可勾选）</summary>
+        /// <summary>
+        /// 本实例当前是否已到出现日（到日子才显示/可勾选）。
+        /// 只有「每周 + 指定星期」的任务才有出现日门禁；一次性任务（哪怕截止日在未来）
+        /// 一律视为已出现，否则新建的未来任务会被列表过滤隐藏、提前提醒也不会触发。
+        /// </summary>
         [JsonIgnore]
-        public bool HasAppeared => !AppearDate.HasValue || AppearDate.Value.Date <= DateTime.Today;
+        public bool HasAppeared
+        {
+            get
+            {
+                if (RepeatRule != "weekly" || RepeatWeekday < 0 || RepeatWeekday > 6)
+                    return true;
+                var appear = AppearDate;
+                return !appear.HasValue || appear.Value.Date <= DateTime.Today;
+            }
+        }
 
         public event PropertyChangedEventHandler? PropertyChanged;
 
